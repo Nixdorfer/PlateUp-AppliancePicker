@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Reflection;
+using AppliancePicker.Net;
 using HarmonyLib;
 using KitchenMods;
 
@@ -22,11 +23,20 @@ public class Main : IModInitializer
 		{
 			new Harmony("dory.plateup.appliancepicker").PatchAll(executingAssembly);
 			PatchedAssemblies.Add(executingAssembly);
+			PickerNet.InstallAssemblyResolve();
 		}
 	}
 
 	public void PostActivate(Mod mod)
 	{
+		try
+		{
+			SelfTest.StartIfRequested();
+		}
+		catch (System.Exception ex)
+		{
+			UnityEngine.Debug.LogError("[Dory's Appliance Picker] self-test failed to start: " + ex);
+		}
 	}
 
 	public void PreInject()

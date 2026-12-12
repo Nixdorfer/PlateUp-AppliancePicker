@@ -31,11 +31,12 @@ public static class TrashZone
 
 	public static bool Contains(Vector3 worldPosition)
 	{
-		if (!IsSet)
-		{
-			return false;
-		}
-		return worldPosition.x >= Corner.x && worldPosition.x <= Corner.x + Size && worldPosition.z >= Corner.z && worldPosition.z <= Corner.z + Size;
+		return IsSet && Contains(Corner, Size, worldPosition);
+	}
+
+	public static bool Contains(Vector3 corner, float size, Vector3 worldPosition)
+	{
+		return worldPosition.x >= corner.x && worldPosition.x <= corner.x + size && worldPosition.z >= corner.z && worldPosition.z <= corner.z + size;
 	}
 
 	private static void DrawOutline()

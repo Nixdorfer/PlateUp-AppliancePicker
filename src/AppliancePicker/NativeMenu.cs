@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using KitchenData;
-using KitchenLib.Utils;
+using AppliancePicker.Net;
 using PreferenceSystem;
 
 namespace AppliancePicker;
@@ -28,25 +28,6 @@ public static class NativeMenu
 	private const string ViewModeAlphabetical = "Alphabetical";
 
 	private static PreferenceSystemManager _prefManager;
-
-	/// <summary>Category order shared by the pause menu and the F6 picker.</summary>
-	internal static readonly (ShoppingTags tag, string label)[] Categories = new(ShoppingTags, string)[14]
-	{
-		(ShoppingTags.Cooking, "Cooking"),
-		(ShoppingTags.Plumbing, "Plumbing"),
-		(ShoppingTags.FrontOfHouse, "Front of House"),
-		(ShoppingTags.Decoration, "Decoration"),
-		(ShoppingTags.Technology, "Technology"),
-		(ShoppingTags.Automation, "Automation"),
-		(ShoppingTags.Office, "Office"),
-		(ShoppingTags.Basic, "Basic"),
-		(ShoppingTags.BlueprintUpgrader, "Blueprint Upgrades"),
-		(ShoppingTags.BlueprintStore, "Blueprint Store"),
-		(ShoppingTags.Christmas, "Christmas (Seasonal)"),
-		(ShoppingTags.Halloween, "Halloween (Seasonal)"),
-		(ShoppingTags.SpecialEvent, "Special Event"),
-		(ShoppingTags.Misc, "Misc")
-	};
 
 	private static readonly (string label, char from, char to)[] AlphabetRanges = new(string, char, char)[5]
 	{
@@ -138,34 +119,13 @@ public static class NativeMenu
 
 	private static void BuildDefaultCategories(int pageSize, string keySuffix)
 	{
-		HashSet<Appliance> placed = new HashSet<Appliance>();
-		(ShoppingTags, string)[] categories = Categories;
-		for (int i = 0; i < categories.Length; i++)
+		foreach (SidebarCategory category in PickerCategories.Build(includeAllAndFavourites: false))
 		{
-			(ShoppingTags, string) tuple = categories[i];
-			ShoppingTags tag = tuple.Item1;
-			string item = tuple.Item2;
-			List<Appliance> list = (from a in ApplianceRegistry.All
-				where (a.ShoppingTags & tag) != 0
-				orderby ApplianceRegistry.GetName(a)
-				select a).ToList();
-			if (list.Count == 0)
+			List<PickerEntry> list = ApplianceRegistry.Entries.Where((PickerEntry e) => e.CategoryKey == category.Key).ToList();
+			if (list.Count > 0)
 			{
-				continue;
+				AddCategorySubmenu(category.Label, "Cat_" + category.Key.Replace(":", "_") + "_" + keySuffix, list, pageSize);
 			}
-			foreach (Appliance item2 in list)
-			{
-				placed.Add(item2);
-			}
-			AddCategorySubmenu(L10n.T(item), "Tag_" + tag.ToString() + "_" + keySuffix, list, pageSize);
-		}
-		List<Appliance> list2 = (from a in ApplianceRegistry.All
-			where !placed.Contains(a)
-			orderby ApplianceRegistry.GetName(a)
-			select a).ToList();
-		if (list2.Count > 0)
-		{
-			AddCategorySubmenu(L10n.T("Other"), "Uncategorised_" + keySuffix, list2, pageSize);
 		}
 	}
 
@@ -178,28 +138,34 @@ public static class NativeMenu
 			string item = tuple.Item1;
 			char from = tuple.Item2;
 			char to = tuple.Item3;
-			List<Appliance> list = (from a in ApplianceRegistry.All
-				where FirstLetter(a) >= @from && FirstLetter(a) <= to
-				orderby ApplianceRegistry.GetName(a)
-				select a).ToList();
+			List<PickerEntry> list = (from e in ApplianceRegistry.Entries
+				where FirstLetter(e) >= @from && FirstLetter(e) <= to
+				orderby SortName(e)
+				select e).ToList();
 			if (list.Count != 0)
 			{
 				AddCategorySubmenu(item, "Range_" + from + to + "_" + keySuffix, list, pageSize, showAssetName: true);
 			}
 		}
-		List<Appliance> list2 = (from a in ApplianceRegistry.All
-			where FirstLetter(a) < 'A' || FirstLetter(a) > 'Z'
-			orderby ApplianceRegistry.GetName(a)
-			select a).ToList();
+		List<PickerEntry> list2 = (from e in ApplianceRegistry.Entries
+			where FirstLetter(e) < 'A' || FirstLetter(e) > 'Z'
+			orderby SortName(e)
+			select e).ToList();
 		if (list2.Count > 0)
 		{
-			AddCategorySubmenu(L10n.T("Other (A-Z)"), "AlphaOther_" + keySuffix, list2, pageSize, showAssetName: true);
+			AddCategorySubmenu(L10n.T("0-9 / Symbols"), "AlphaOther_" + keySuffix, list2, pageSize, showAssetName: true);
 		}
 	}
 
-	private static char FirstLetter(Appliance appliance)
+	/// <summary>Asset name (without "Source - "), which the A–Z view groups by.</summary>
+	private static string SortName(PickerEntry entry)
 	{
-		string name = ApplianceRegistry.GetName(appliance);
+		return (entry.Appliance != null) ? ApplianceRegistry.GetName(entry.Appliance) : ApplianceRegistry.AssetName(entry.Decor);
+	}
+
+	private static char FirstLetter(PickerEntry entry)
+	{
+		string name = SortName(entry);
 		if (string.IsNullOrEmpty(name))
 		{
 			return '\0';
@@ -207,13 +173,13 @@ public static class NativeMenu
 		return char.ToUpperInvariant(name.TrimStart()[0]);
 	}
 
-	private static void AddCategorySubmenu(string label, string key, List<Appliance> appliances, int pageSize, bool showAssetName = false)
+	private static void AddCategorySubmenu(string label, string key, List<PickerEntry> entries, int pageSize, bool showAssetName = false)
 	{
 		_prefManager.AddSubmenu(label, "AppliancePicker_" + key).AddPageSelector(pageSize);
-		foreach (Appliance appliance in appliances)
+		foreach (PickerEntry entry in entries)
 		{
 			_prefManager.StartPagedItem();
-			_prefManager.AddButton(ButtonLabel(appliance, showAssetName), OnApplianceClicked, closeOnPress: false, appliance.ID, 1f, 0f);
+			_prefManager.AddButton(ButtonLabel(entry, showAssetName), OnApplianceClicked, closeOnPress: false, entry.Id, 1f, 0f);
 			_prefManager.PagedItemDone();
 		}
 		_prefManager.AddSpacer().SubmenuDone();
@@ -223,10 +189,10 @@ public static class NativeMenu
 	/// The in-game name in the current language. In the A–Z view, where lists are grouped by the
 	/// asset name's first letter, a translated name also shows that asset name so the grouping makes sense.
 	/// </summary>
-	private static string ButtonLabel(Appliance appliance, bool showAssetName)
+	private static string ButtonLabel(PickerEntry entry, bool showAssetName)
 	{
-		string displayName = ApplianceRegistry.GetDisplayName(appliance);
-		string name = ApplianceRegistry.GetName(appliance);
+		string displayName = ApplianceRegistry.GetDisplayName(entry);
+		string name = SortName(entry);
 		if (!showAssetName || displayName == name)
 		{
 			return displayName;
@@ -234,21 +200,19 @@ public static class NativeMenu
 		return displayName + " (" + name + ")";
 	}
 
-	private static void OnApplianceClicked(int applianceId)
+	private static void OnApplianceClicked(int id)
 	{
-		Appliance appliance = ApplianceRegistry.All.FirstOrDefault((Appliance a) => a.ID == applianceId);
-		if (appliance != null)
+		PickerEntry entry = ApplianceRegistry.GetEntry(id);
+		if (entry != null)
 		{
-			Spawn(appliance);
+			Spawn(entry);
 		}
 	}
 
-	/// <summary>Spawns the appliance's blueprint at the local player, free or at its original price.</summary>
-	internal static void Spawn(Appliance appliance)
+	/// <summary>Spawns the blueprint (or wallpaper / floor) at the local player, free or at its original price; clients ask the host.</summary>
+	internal static SpawnService.Outcome Spawn(PickerEntry entry)
 	{
-		float priceModifier = (SpawnAtOriginalPrice ? 1f : 0f);
-		int forcePrice = (SpawnAtOriginalPrice ? appliance.PurchaseCost : 0);
-		SpawnUtils.SpawnApplianceBlueprintAtPosition(appliance.ID, PlayerUpdatePatch.LocalPlayerPosition, priceModifier, forcePrice);
+		return SpawnService.Spawn(entry, SpawnAtOriginalPrice, out var _);
 	}
 
 	/// <summary>Changes the Free / Original Price option (same setting as in Dev Options).</summary>

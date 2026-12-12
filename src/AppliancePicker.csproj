@@ -96,6 +96,34 @@
       <HintPath>..\lib\PreferenceSystem-Workshop.dll</HintPath>
       <Private>False</Private>
     </Reference>
+    <Reference Include="Unity.TextMeshPro">
+      <HintPath>..\lib\Unity.TextMeshPro.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="PlatformSettings">
+      <HintPath>..\lib\PlatformSettings.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="Kitchen.Networking">
+      <HintPath>..\lib\Kitchen.Networking.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="Kitchen.MessagePack">
+      <HintPath>..\lib\Kitchen.MessagePack.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="UnityEngine.ScreenCaptureModule">
+      <HintPath>..\lib\UnityEngine.ScreenCaptureModule.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="UnityEngine.ImageConversionModule">
+      <HintPath>..\lib\UnityEngine.ImageConversionModule.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="Kitchen.Persistence">
+      <HintPath>..\lib\Kitchen.Persistence.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />

@@ -1,0 +1,749 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using AppliancePicker.Logic;
+using AppliancePicker.Net;
+using Controllers;
+using Kitchen;
+using KitchenData;
+using Unity.Collections;
+using Unity.Entities;
+using UnityEngine;
+
+namespace AppliancePicker;
+
+/// <summary>
+/// In-game self-test. Completely inert unless the game is started with --apcn-selftest.
+/// Writes one PASS / FAIL / SKIP / INFO line per check to D:/Proj/PlateUp/_test/AppliancePicker/result.txt
+/// (ending with "SELFTEST DONE") and saves offscreen screenshots of the window next to it.
+/// Optional: --apcn-selftest-wait=SECONDS (how long to wait for a restaurant, default 900),
+/// --apcn-selftest-quit (quit the game when done).
+/// </summary>
+public class SelfTest : MonoBehaviour
+{
+	public const string Argument = "--apcn-selftest";
+
+	private const string OutDir = "D:/Proj/PlateUp/_test/AppliancePicker";
+
+	private readonly List<string> _lines = new List<string>();
+
+	private int _pass;
+
+	private int _fail;
+
+	private ApplianceGUI _gui;
+
+	public static bool Enabled
+	{
+		get
+		{
+			try
+			{
+				return Environment.GetCommandLineArgs().Any((string a) => a == Argument);
+			}
+			catch (Exception)
+			{
+				return false;
+			}
+		}
+	}
+
+	private static string ArgValue(string prefix)
+	{
+		string arg = Environment.GetCommandLineArgs().FirstOrDefault((string a) => a.StartsWith(prefix + "="));
+		return arg?.Substring(prefix.Length + 1);
+	}
+
+	public static void StartIfRequested()
+	{
+		if (!Enabled)
+		{
+			return;
+		}
+		GameObject gameObject = new GameObject("DorysAppliancePickerSelfTest");
+		UnityEngine.Object.DontDestroyOnLoad(gameObject);
+		gameObject.AddComponent<SelfTest>();
+		Debug.Log("[Dory's Appliance Picker] self-test armed");
+	}
+
+	// ---------------------------------------------------------------- result file
+
+	private void Write(string line)
+	{
+		_lines.Add(line);
+		Debug.Log("[APCN SELFTEST] " + line);
+		try
+		{
+			Directory.CreateDirectory(OutDir);
+			File.WriteAllLines(Path.Combine(OutDir, "result.txt"), _lines.ToArray());
+		}
+		catch (Exception ex)
+		{
+			Debug.LogWarning("[APCN SELFTEST] cannot write result: " + ex.Message);
+		}
+	}
+
+	private void Check(string name, bool ok, string detail = "")
+	{
+		if (ok)
+		{
+			_pass++;
+		}
+		else
+		{
+			_fail++;
+		}
+		Write((ok ? "PASS " : "FAIL ") + name + (string.IsNullOrEmpty(detail) ? "" : (" — " + detail)));
+	}
+
+	private void Skip(string name, string why)
+	{
+		Write("SKIP " + name + " — " + why);
+	}
+
+	private void Info(string text)
+	{
+		Write("INFO " + text);
+	}
+
+	private void Step(string name, Action action)
+	{
+		try
+		{
+			action();
+		}
+		catch (Exception ex)
+		{
+			Check(name + " (no exception)", ok: false, ex.GetType().Name + ": " + ex.Message);
+			Debug.LogException(ex);
+		}
+	}
+
+	// ---------------------------------------------------------------- run
+
+	private IEnumerator Start()
+	{
+		try
+		{
+			Directory.CreateDirectory(OutDir);
+			File.WriteAllText(Path.Combine(OutDir, "result.txt"), "");
+		}
+		catch (Exception)
+		{
+		}
+		Info("self-test started " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+		float deadline = Time.realtimeSinceStartup + 300f;
+		while (GameData.Main == null && Time.realtimeSinceStartup < deadline)
+		{
+			yield return new WaitForSecondsRealtime(1f);
+		}
+		yield return new WaitForSecondsRealtime(8f);
+		if (GameData.Main == null)
+		{
+			Check("game data loaded", ok: false, "GameData.Main is still null after 300 s");
+			Finish();
+			yield break;
+		}
+		Locale originalLocale = Localisation.CurrentLocale;
+		bool originalPrice = NativeMenu.SpawnAtOriginalPrice;
+		Step("pure rules", PureChecks);
+		Step("catalog", CatalogChecks);
+		Step("details", DetailChecks);
+		Step("network codec", NetworkChecks);
+		Step("open window", delegate
+		{
+			if (!NativeMenu.IsBuilt)
+			{
+				NativeMenu.Build();
+			}
+			Check("pause menu built", NativeMenu.IsBuilt);
+			_gui = ApplianceGUI.EnsureInstance();
+			_gui.TestOpen();
+			Check("window opens (ApplianceGUI.IsOpen)", ApplianceGUI.IsOpen && _gui.RootObject != null && _gui.RootObject.activeSelf);
+			Check("game input blocked while open", InputBlocker.Instance.TakeInput(0, default(InputState)) == InputConsumerState.Terminated);
+		});
+		yield return null;
+		if (_gui != null && ApplianceGUI.IsOpen)
+		{
+			Step("window content", WindowChecks);
+			Step("price labels", PriceChecks);
+			NativeMenu.SetSpawnAtOriginalPrice(value: true);
+			_gui.TestRefreshPrice();
+			yield return ShotsFor(Locale.English, "en");
+			yield return ShotsFor(Locale.ChineseSimplified, "zh");
+			SetLocale(originalLocale);
+			NativeMenu.SetSpawnAtOriginalPrice(originalPrice);
+			yield return null;
+			Step("close window", delegate
+			{
+				_gui.TestClose();
+				Check("window closes", !ApplianceGUI.IsOpen && !_gui.RootObject.activeSelf);
+			});
+		}
+		yield return RestaurantChecks();
+		Finish();
+	}
+
+	private void Finish()
+	{
+		Write("SUMMARY pass=" + _pass + " fail=" + _fail);
+		Write("SELFTEST DONE");
+		if (Environment.GetCommandLineArgs().Contains("--apcn-selftest-quit"))
+		{
+			Application.Quit();
+		}
+	}
+
+	// ---------------------------------------------------------------- checks
+
+	private void PureChecks()
+	{
+		PickerRequest request = new PickerRequest
+		{
+			Op = "spawn",
+			RequestId = "1:2|3=4%",
+			PlayerId = 7,
+			Id = -123,
+			Paid = true,
+			X = 1.5f,
+			Y = -2f,
+			Z = 3.25f
+		};
+		Check("codec round trip", ChannelCodec.TryDecodeRequest(ChannelCodec.Encode(request), out var back) && back.RequestId == request.RequestId && back.Id == -123 && back.Paid && back.Z == 3.25f);
+		Check("rich text sprite fallback", RichText.ToUiText("1x <sprite name=\"cook\"> <nobr>x</nobr>", chinese: false) == "1x [Cook] x");
+	}
+
+	private void CatalogChecks()
+	{
+		ApplianceRegistry.Build();
+		Check("registry builds", ApplianceRegistry.IsReady, ApplianceRegistry.LastError);
+		List<PickerEntry> entries = ApplianceRegistry.Entries;
+		Dictionary<string, int> counts = entries.GroupBy((PickerEntry e) => e.CategoryKey).ToDictionary((IGrouping<string, PickerEntry> g) => g.Key, (IGrouping<string, PickerEntry> g) => g.Count());
+		Info("visible appliances=" + ApplianceRegistry.All.Count + " decors=" + ApplianceRegistry.Decors.Count + " entries=" + entries.Count);
+		foreach (KeyValuePair<string, int> pair in counts.OrderBy((KeyValuePair<string, int> p) => p.Key))
+		{
+			Info("category " + pair.Key + " = " + pair.Value);
+		}
+		foreach (KeyValuePair<string, List<string>> pair2 in ApplianceRegistry.Hidden.OrderBy((KeyValuePair<string, List<string>> p) => p.Key))
+		{
+			Info("hidden[" + pair2.Key + "] " + pair2.Value.Count + ": " + string.Join(", ", pair2.Value.ToArray()));
+		}
+		List<string> sidebar = PickerCategories.Build().Select((SidebarCategory c) => c.Key).ToList();
+		List<string> expectedHead = new List<string> { "All", "Favourites", "Ingredients", "Kitchen", "Automation", "Dining", "Research" };
+		Check("sidebar order", sidebar.Take(7).SequenceEqual(expectedHead) && sidebar[sidebar.Count - 2] == "OtherDecor" && sidebar[sidebar.Count - 1] == "Beautify" && sidebar.Skip(7).Take(sidebar.Count - 9).All((string k) => k.StartsWith("Series:")), string.Join(",", sidebar.ToArray()));
+		Check("no \"Other\" category", !sidebar.Contains("Other") && entries.All((PickerEntry e) => sidebar.Contains(e.CategoryKey)));
+		foreach (string key in new string[7] { "Ingredients", "Kitchen", "Automation", "Dining", "Research", "OtherDecor", "Beautify" })
+		{
+			counts.TryGetValue(key, out var n);
+			Check("category " + key + " not empty", n > 0, n.ToString());
+		}
+		int seriesCount = counts.Keys.Count((string k) => k.StartsWith("Series:"));
+		Check("decoration series present (>= 5)", seriesCount >= 5, seriesCount.ToString());
+		List<string> nameless = entries.Where(delegate(PickerEntry e)
+		{
+			string name = ApplianceRegistry.GetDisplayName(e);
+			return string.IsNullOrWhiteSpace(name) || name == "Appliance" || name.StartsWith("Appliance #");
+		}).Select((PickerEntry e) => e.Id.ToString()).ToList();
+		Check("every visible item has a name", nameless.Count == 0, string.Join(",", nameless.ToArray()));
+		Check("visible appliances: no Plant, no scenery", ApplianceRegistry.All.All((Appliance a) => !(a is Plant) && !a.IsNonInteractive && !a.PreventSale && a.Prefab != null));
+		ExpectCategory("Hob", "Kitchen");
+		ExpectCategory("Belt", "Automation");
+		ExpectCategory("Painting", "OtherDecor");
+		ExpectCategory("Formal Vase", "Series:Formal");
+		ExpectCategory("Mixer", "Kitchen");
+		Check("ingredients contain food crates", entries.Any((PickerEntry e) => e.CategoryKey == "Ingredients" && e.Appliance != null && new string[4] { "Flour", "Meat", "Apple", "Butter" }.Any((string w) => ApplianceRegistry.GetEnglishName(e.Appliance).Contains(w))));
+		Check("research contains a blueprint cabinet", entries.Any((PickerEntry e) => e.CategoryKey == "Research" && e.Appliance != null && ApplianceRegistry.GetEnglishName(e.Appliance).IndexOf("Blueprint", StringComparison.OrdinalIgnoreCase) >= 0));
+		List<string> cosmetic;
+		ApplianceRegistry.Hidden.TryGetValue("cosmetic", out cosmetic);
+		Check("pure cosmetics hidden", cosmetic != null && cosmetic.Count > 0, (cosmetic == null) ? "none" : string.Join(", ", cosmetic.ToArray()));
+		HashSet<int> reachable = ApplianceRegistry.BuildReachable(GameData.Main);
+		List<string> visibleCosmetic = ApplianceRegistry.All.Where((Appliance a) => CatalogRules.IsPureCosmetic(ApplianceRegistry.FactsOf(a, reachable))).Select(ApplianceRegistry.AssetName).ToList();
+		Check("no visible item is purely cosmetic", visibleCosmetic.Count == 0, string.Join(", ", visibleCosmetic.ToArray()));
+		int wallpapers = ApplianceRegistry.Decors.Count((Decor d) => d.Type == LayoutMaterialType.Wallpaper);
+		int floors = ApplianceRegistry.Decors.Count((Decor d) => d.Type == LayoutMaterialType.Floor);
+		Check("wallpapers and floors spawnable (Beautify)", wallpapers > 0 && floors > 0, "wallpapers=" + wallpapers + " floors=" + floors);
+		Check("unavailable decor hidden", GameData.Main.Get<Decor>().Where((Decor d) => !d.IsAvailable).All((Decor d) => ApplianceRegistry.GetEntry(d.ID) == null));
+		Check("seasonal decorations not visible", !entries.Any((PickerEntry e) => e.Appliance != null && (e.Appliance.ShoppingTags & (ShoppingTags.SpecialEvent | ShoppingTags.Christmas | ShoppingTags.Halloween)) != 0 && e.Group != PickerGroup.Series && e.Group != PickerGroup.OtherDecor));
+		foreach (IGrouping<string, PickerEntry> group in from e in entries
+			group e by e.CategoryKey into g
+			orderby g.Key
+			select g)
+		{
+			Info("list " + group.Key + ": " + string.Join(", ", group.Select((PickerEntry e) => ApplianceRegistry.GetDisplayName(e) + ((e.Appliance != null) ? (" [" + ApplianceRegistry.AssetName(e.Appliance) + "]") : "")).ToArray()));
+		}
+	}
+
+	private void ExpectCategory(string assetName, string key)
+	{
+		PickerEntry entry = ApplianceRegistry.Entries.FirstOrDefault((PickerEntry e) => e.Appliance != null && ApplianceRegistry.AssetName(e.Appliance) == assetName);
+		Check("\"" + assetName + "\" is in " + key, entry != null && entry.CategoryKey == key, (entry == null) ? "not visible" : entry.CategoryKey);
+	}
+
+	private static PickerEntry Find(string assetName)
+	{
+		return ApplianceRegistry.Entries.FirstOrDefault((PickerEntry e) => e.Appliance != null && ApplianceRegistry.AssetName(e.Appliance) == assetName);
+	}
+
+	private static string RowsText(PickerEntry entry, bool originalPrice)
+	{
+		return string.Join(" | ", ApplianceDetails.GetRows(entry, originalPrice).Select((DetailRow r) => r.ToString()).ToArray());
+	}
+
+	private void DetailChecks()
+	{
+		GlobalLocalisation gl = GameData.Main.GlobalLocalisation;
+		PickerEntry hob = Find("Hob");
+		if (hob != null)
+		{
+			List<DetailRow> rows = ApplianceDetails.GetRows(hob, originalPrice: true);
+			Info("tooltip Hob: " + RowsText(hob, originalPrice: true));
+			Check("tooltip Hob: title + description", rows[0].Kind == DetailKind.Title && rows[0].Body == hob.Appliance.Name && rows[1].Kind == DetailKind.Description && rows[1].Body.Length > 0);
+			Check("tooltip Hob: cook tag", rows.Any((DetailRow r) => r.Kind == DetailKind.Tag && r.Body.ToLowerInvariant().Contains("cook")), "tags=" + string.Join(";", hob.Appliance.Tags.ToArray()));
+			Check("tooltip Hob: upgradable tag", rows.Any((DetailRow r) => r.Kind == DetailKind.Tag && r.Body == gl["Upgradable"]));
+			Check("tooltip Hob: price row", rows.Any((DetailRow r) => r.Kind == DetailKind.Price && r.Body.Contains(hob.Appliance.PurchaseCost.ToString())));
+		}
+		else
+		{
+			Check("tooltip Hob", ok: false, "Hob not visible");
+		}
+		PickerEntry belt = Find("Belt");
+		if (belt != null)
+		{
+			List<DetailRow> rows2 = ApplianceDetails.GetRows(belt, originalPrice: false);
+			Info("tooltip Conveyor: " + RowsText(belt, originalPrice: false));
+			Check("tooltip Conveyor: title + description", rows2[0].Body == belt.Appliance.Name && rows2[1].Body == belt.Appliance.Description && belt.Appliance.Description.Length > 0);
+		}
+		else
+		{
+			Check("tooltip Conveyor", ok: false, "Belt not visible");
+		}
+		PickerEntry formal = ApplianceRegistry.Entries.FirstOrDefault((PickerEntry e) => e.CategoryKey == "Series:Formal");
+		if (formal != null)
+		{
+			List<DetailRow> rows3 = ApplianceDetails.GetRows(formal, originalPrice: false);
+			Info("tooltip " + ApplianceRegistry.AssetName(formal.Appliance) + ": " + RowsText(formal, originalPrice: false));
+			Check("tooltip Formal decoration: decoration section", rows3.Any((DetailRow r) => r.Kind == DetailKind.Section && r.Title == gl["ADDS_DECORATION"] && r.Body.Length > 0 && r.Centre), ApplianceRegistry.AssetName(formal.Appliance));
+		}
+		else
+		{
+			Check("tooltip Formal decoration", ok: false, "no Formal decoration visible");
+		}
+		PickerEntry painting = Find("Painting");
+		if (painting != null)
+		{
+			Info("tooltip Calm Painting: " + RowsText(painting, originalPrice: false));
+			Check("tooltip Calm Painting: effect section with range", ApplianceDetails.GetRows(painting, originalPrice: false).Any((DetailRow r) => r.Kind == DetailKind.Section && !string.IsNullOrEmpty(r.Range)));
+		}
+		PickerEntry decor = ApplianceRegistry.Entries.FirstOrDefault((PickerEntry e) => e.IsDecor);
+		if (decor != null)
+		{
+			Info("tooltip decor: " + RowsText(decor, originalPrice: true));
+			Check("tooltip wallpaper/floor: name + hint", ApplianceDetails.GetRows(decor, originalPrice: true).Any((DetailRow r) => r.Kind == DetailKind.Hint));
+		}
+		try
+		{
+			Info("substitutions: " + string.Join(" ; ", GameData.Main.Substitutions.Substitutions.Take(40).Select((KeyValuePair<string, string> p) => p.Key + " => " + p.Value).ToArray()));
+		}
+		catch (Exception ex)
+		{
+			Info("substitutions unavailable: " + ex.Message);
+		}
+	}
+
+	private void NetworkChecks()
+	{
+		Check("channel view type id is stable and high", ((int)PickerNet.ChannelViewType & 0x40000000) != 0 && PickerNet.StableId(PickerNet.Key) == (int)PickerNet.ChannelViewType);
+		PickerRequest request = new PickerRequest
+		{
+			Op = PickerRequest.OpSpawn,
+			RequestId = "selftest:1",
+			PlayerId = 3,
+			Id = 862493270,
+			Paid = true
+		};
+		string payload = ChannelCodec.Encode(request);
+		Kitchen.Serializers.MessagePackSerializer<List<INetworkData>> serializer = new Kitchen.Serializers.MessagePackSerializer<List<INetworkData>>();
+		List<INetworkData> message = new List<INetworkData>
+		{
+			new CommandUpdate
+			{
+				Command = new ResponseUpdateCommand(default(SourceIdentifier), new NameplateView.ResponseData
+				{
+					NewName = payload
+				}, typeof(PickerRequestChannel), new ViewIdentifier
+				{
+					Identifier = 1
+				})
+			}
+		};
+		List<INetworkData> back = serializer.Deserialize(serializer.Serialize(message));
+		ResponseUpdateCommand command = (back != null && back.Count == 1 && back[0] is CommandUpdate update && update.Command is ResponseUpdateCommand c) ? c : default(ResponseUpdateCommand);
+		bool handleOk = command.HandleType == typeof(PickerRequestChannel);
+		bool dataOk = command.Data is NameplateView.ResponseData data && data.NewName == payload && ChannelCodec.TryDecodeRequest(data.NewName, out var decoded) && decoded.Id == request.Id;
+		Check("network: request survives the game's serializer (HandleType resolves)", handleOk && dataOk, "handle=" + command.HandleType?.AssemblyQualifiedName + " data=" + command.Data);
+		string reply = ChannelCodec.Encode(new PickerResult
+		{
+			RequestId = "selftest:1",
+			PlayerId = 3,
+			Ok = true,
+			Message = "x|y=z"
+		});
+		List<INetworkData> back2 = serializer.Deserialize(serializer.Serialize(new List<INetworkData>
+		{
+			new EntityUpdate
+			{
+				Identifier = new ViewIdentifier
+				{
+					Identifier = 1
+				},
+				Data = new AchievementDistributionView.ViewData
+				{
+					Achievement = reply
+				},
+				Type = MessageType.ViewUpdate
+			}
+		}));
+		bool replyOk = back2 != null && back2.Count == 1 && back2[0] is EntityUpdate entityUpdate && entityUpdate.Data is AchievementDistributionView.ViewData viewData && ChannelCodec.TryDecodeResult(viewData.Achievement, out var result) && result.Ok && result.Message == "x|y=z";
+		Check("network: reply survives the game's serializer", replyOk);
+	}
+
+	private void WindowChecks()
+	{
+		Check("one card per entry", _gui.Cards.Count == ApplianceRegistry.Entries.Count, _gui.Cards.Count + " / " + ApplianceRegistry.Entries.Count);
+		List<string> labels = _gui.Sidebar.Where((ApplianceGUI.SideItem s) => s.Button.gameObject.activeSelf).Select((ApplianceGUI.SideItem s) => s.Text.text).ToList();
+		Info("sidebar (" + Localisation.CurrentLocale + "): " + string.Join(" | ", labels.ToArray()));
+		Check("sidebar: no \"Other\"", !_gui.Sidebar.Any((ApplianceGUI.SideItem s) => s.Key == "Other"));
+		_gui.TestSelect("Series:Formal");
+		int formal = _gui.Cards.Count((ApplianceGUI.Card c) => c.Root.activeSelf);
+		Check("sidebar: Formal series shows only Formal decorations", formal > 0 && _gui.Cards.Where((ApplianceGUI.Card c) => c.Root.activeSelf).All((ApplianceGUI.Card c) => c.Entry.CategoryKey == "Series:Formal"), formal.ToString());
+		_gui.TestSearch("belt");
+		Check("search finds the conveyor", _gui.Cards.Any((ApplianceGUI.Card c) => c.Root.activeSelf && c.Entry.Appliance != null && ApplianceRegistry.AssetName(c.Entry.Appliance) == "Belt"));
+		_gui.TestSearch("");
+		_gui.TestSelect("All");
+	}
+
+	private void PriceChecks()
+	{
+		NativeMenu.SetSpawnAtOriginalPrice(value: true);
+		_gui.TestRefreshPrice();
+		ApplianceGUI.Card hob = _gui.Cards.FirstOrDefault((ApplianceGUI.Card c) => c.Entry.Appliance != null && ApplianceRegistry.AssetName(c.Entry.Appliance) == "Hob");
+		ApplianceGUI.Card decor = _gui.Cards.FirstOrDefault((ApplianceGUI.Card c) => c.Entry.IsDecor);
+		Check("original price: every card has a price label", _gui.Cards.All((ApplianceGUI.Card c) => c.PriceTag.activeSelf && c.Price.text.Length > 0));
+		Check("original price: Hob shows its price", hob != null && hob.Price.text == "$" + hob.Entry.Appliance.PurchaseCost, (hob == null) ? "no card" : hob.Price.text);
+		Check("original price: wallpaper/floor shows free", decor != null && decor.Price.text == L10n.T("Free"), (decor == null) ? "no card" : decor.Price.text);
+		NativeMenu.SetSpawnAtOriginalPrice(value: false);
+		_gui.TestRefreshPrice();
+		Check("free mode: no price labels", _gui.Cards.All((ApplianceGUI.Card c) => !c.PriceTag.activeSelf));
+	}
+
+	private static void SetLocale(Locale locale)
+	{
+		Localisation.CurrentLocale = locale;
+		GameData.Main?.ReLocalise(locale);
+	}
+
+	private IEnumerator ShotsFor(Locale locale, string tag)
+	{
+		Step("language " + tag, delegate
+		{
+			SetLocale(locale);
+		});
+		yield return null;
+		yield return null;
+		Step("labels " + tag, delegate
+		{
+			List<string> labels = _gui.Sidebar.Select((ApplianceGUI.SideItem s) => s.Label).ToList();
+			Info("sidebar labels " + tag + ": " + string.Join(" | ", labels.ToArray()));
+			if (tag == "zh")
+			{
+				string[] expected = new string[7] { "全部", "收藏", "食材", "厨房", "自动化", "餐厅", "研究" };
+				Check("Chinese sidebar names", labels.Take(7).SequenceEqual(expected) && labels[labels.Count - 2] == "其他装饰" && labels[labels.Count - 1] == "美化" && labels.Skip(7).Take(labels.Count - 9).All((string l) => l.EndsWith("装饰")), string.Join(",", labels.ToArray()));
+			}
+			else
+			{
+				string[] expected2 = new string[7] { "All", "Favourites", "Ingredients", "Kitchen", "Automation", "Dining", "Research" };
+				Check("English sidebar names", labels.Take(7).SequenceEqual(expected2) && labels[labels.Count - 2] == "Other Decorations" && labels[labels.Count - 1] == "Beautify", string.Join(",", labels.ToArray()));
+			}
+			_gui.TestSelect("All");
+		});
+		float until = Time.realtimeSinceStartup + 25f;
+		while (_gui.PendingPictures > 0 && Time.realtimeSinceStartup < until)
+		{
+			yield return null;
+		}
+		yield return null;
+		Step("hover " + tag, delegate
+		{
+			PickerEntry hob = Find("Hob");
+			_gui.TestHover(hob, new Vector2((float)Screen.width * 0.42f, (float)Screen.height * 0.7f));
+			string text = _gui.TooltipText;
+			Info("hover card " + tag + " (TMP=" + _gui.TooltipUsesTextMeshPro + "): " + RichText.Plain(text, tag == "zh").Replace("\n", " / "));
+			Check("hover card shown (" + tag + ")", text.Contains(hob.Appliance.Name) && text.Length > hob.Appliance.Name.Length + 10);
+		});
+		yield return null;
+		yield return Capture(tag + "_all_hover");
+		Step("formal " + tag, delegate
+		{
+			_gui.TestSelect("Series:Formal");
+			PickerEntry entry = ApplianceRegistry.Entries.FirstOrDefault((PickerEntry e) => e.CategoryKey == "Series:Formal");
+			if (entry != null)
+			{
+				_gui.TestHover(entry, new Vector2((float)Screen.width * 0.3f, (float)Screen.height * 0.75f));
+			}
+		});
+		yield return WaitPictures();
+		yield return Capture(tag + "_formal_hover");
+		Step("beautify " + tag, delegate
+		{
+			_gui.TestSelect("Beautify");
+			PickerEntry entry2 = ApplianceRegistry.Entries.FirstOrDefault((PickerEntry e) => e.IsDecor);
+			if (entry2 != null)
+			{
+				_gui.TestHover(entry2, new Vector2((float)Screen.width * 0.3f, (float)Screen.height * 0.75f));
+			}
+		});
+		yield return WaitPictures();
+		yield return Capture(tag + "_beautify");
+		_gui.TestSelect("All");
+	}
+
+	private IEnumerator WaitPictures()
+	{
+		float until = Time.realtimeSinceStartup + 15f;
+		while (_gui.PendingPictures > 0 && Time.realtimeSinceStartup < until)
+		{
+			yield return null;
+		}
+		yield return null;
+	}
+
+	/// <summary>Offscreen render of the window (works without a visible screen), plus a normal screen capture when possible.</summary>
+	private IEnumerator Capture(string name)
+	{
+		Step("capture " + name, delegate
+		{
+			Canvas canvas = _gui.RootObject.GetComponent<Canvas>();
+			int width = 1920;
+			int height = 1080;
+			RenderTexture rt = new RenderTexture(width, height, 24);
+			GameObject cameraObject = new GameObject("APCN SelfTest Camera");
+			cameraObject.transform.position = new Vector3(0f, -5000f, 0f);
+			Camera camera = cameraObject.AddComponent<Camera>();
+			camera.orthographic = true;
+			camera.clearFlags = CameraClearFlags.SolidColor;
+			camera.backgroundColor = new Color(0.16f, 0.2f, 0.17f, 1f);
+			camera.cullingMask = 32;
+			camera.targetTexture = rt;
+			int layer = canvas.gameObject.layer;
+			SetLayer(canvas.transform, 5);
+			canvas.renderMode = RenderMode.ScreenSpaceCamera;
+			canvas.worldCamera = camera;
+			canvas.planeDistance = 1f;
+			try
+			{
+				Canvas.ForceUpdateCanvases();
+				camera.Render();
+				RenderTexture.active = rt;
+				Texture2D texture = new Texture2D(width, height, TextureFormat.RGB24, mipChain: false);
+				texture.ReadPixels(new Rect(0f, 0f, width, height), 0, 0);
+				texture.Apply();
+				RenderTexture.active = null;
+				Directory.CreateDirectory(OutDir);
+				string path = Path.Combine(OutDir, name + ".png");
+				File.WriteAllBytes(path, texture.EncodeToPNG());
+				Color32[] pixels = texture.GetPixels32();
+				int distinct = pixels.Where((Color32 p, int i) => i % 997 == 0).Select((Color32 p) => p.r << 16 | p.g << 8 | p.b).Distinct().Count();
+				Check("screenshot " + name + ".png", distinct > 8, "distinct colours " + distinct);
+				UnityEngine.Object.Destroy(texture);
+			}
+			finally
+			{
+				canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+				canvas.worldCamera = null;
+				SetLayer(canvas.transform, layer);
+				camera.targetTexture = null;
+				UnityEngine.Object.Destroy(cameraObject);
+				rt.Release();
+				UnityEngine.Object.Destroy(rt);
+			}
+		});
+		yield return new WaitForEndOfFrame();
+		try
+		{
+			Texture2D screen = ScreenCapture.CaptureScreenshotAsTexture();
+			if (screen != null)
+			{
+				File.WriteAllBytes(Path.Combine(OutDir, name + "_screen.png"), screen.EncodeToPNG());
+				UnityEngine.Object.Destroy(screen);
+			}
+		}
+		catch (Exception ex)
+		{
+			Info("screen capture " + name + " unavailable: " + ex.Message);
+		}
+	}
+
+	private static void SetLayer(Transform transform, int layer)
+	{
+		transform.gameObject.layer = layer;
+		foreach (Transform child in transform)
+		{
+			SetLayer(child, layer);
+		}
+	}
+
+	// ---------------------------------------------------------------- restaurant
+
+	private static bool InRestaurant(out EntityManager em)
+	{
+		em = default(EntityManager);
+		World world = World.DefaultGameObjectInjectionWorld;
+		if (!PickerNet.Simulates(world))
+		{
+			return false;
+		}
+		em = world.EntityManager;
+		using (EntityQuery query = em.CreateEntityQuery(typeof(SKitchenMarker)))
+		{
+			return !query.IsEmptyIgnoreFilter && PlayerUpdatePatch.HasLocalPlayer;
+		}
+	}
+
+	private static int CountLetters(EntityManager em, int applianceId)
+	{
+		using (EntityQuery query = em.CreateEntityQuery(typeof(CLetterBlueprint)))
+		{
+			using (NativeArray<CLetterBlueprint> letters = query.ToComponentDataArray<CLetterBlueprint>(Allocator.Temp))
+			{
+				return letters.Count((CLetterBlueprint l) => l.ApplianceID == applianceId);
+			}
+		}
+	}
+
+	private static int CountDecor(EntityManager em, int decorId)
+	{
+		using (EntityQuery query = em.CreateEntityQuery(typeof(CApplyDecor)))
+		{
+			using (NativeArray<CApplyDecor> rolls = query.ToComponentDataArray<CApplyDecor>(Allocator.Temp))
+			{
+				return rolls.Count((CApplyDecor d) => d.ID == decorId);
+			}
+		}
+	}
+
+	private IEnumerator RestaurantChecks()
+	{
+		float wait = 900f;
+		if (float.TryParse(ArgValue("--apcn-selftest-wait"), out var seconds))
+		{
+			wait = seconds;
+		}
+		Info("waiting up to " + wait + " s for a restaurant (host / single player) for the spawn checks");
+		float deadline = Time.realtimeSinceStartup + wait;
+		EntityManager em = default(EntityManager);
+		while (Time.realtimeSinceStartup < deadline && !InRestaurant(out em))
+		{
+			yield return new WaitForSecondsRealtime(1f);
+		}
+		if (!InRestaurant(out em))
+		{
+			Skip("spawn blueprint", "no restaurant reached (start or load a restaurant as host / single player)");
+			Skip("spawn wallpaper", "no restaurant reached");
+			Skip("request channel loop-back", "no restaurant reached");
+			yield break;
+		}
+		yield return new WaitForSecondsRealtime(3f);
+		if (!InRestaurant(out em))
+		{
+			Skip("spawn checks", "left the restaurant");
+			yield break;
+		}
+		ApplianceRegistry.Build();
+		PickerEntry hob = Find("Hob");
+		PickerEntry wallpaper = ApplianceRegistry.Entries.FirstOrDefault((PickerEntry e) => e.IsDecor && !e.IsFloor);
+		int lettersBefore = (hob != null) ? CountLetters(em, hob.Id) : 0;
+		int decorBefore = (wallpaper != null) ? CountDecor(em, wallpaper.Id) : 0;
+		Step("spawn", delegate
+		{
+			string error;
+			if (hob != null)
+			{
+				Check("spawn blueprint (host path)", SpawnService.Spawn(hob, originalPrice: false, out error) == SpawnService.Outcome.Spawned, error);
+			}
+			if (wallpaper != null)
+			{
+				Check("spawn wallpaper (host path)", SpawnService.Spawn(wallpaper, originalPrice: false, out error) == SpawnService.Outcome.Spawned, error);
+			}
+		});
+		for (int i = 0; i < 30; i++)
+		{
+			yield return null;
+		}
+		if (InRestaurant(out em))
+		{
+			if (hob != null)
+			{
+				int after = CountLetters(em, hob.Id);
+				Check("blueprint letter exists", after > lettersBefore, lettersBefore + " -> " + after);
+			}
+			if (wallpaper != null)
+			{
+				int after2 = CountDecor(em, wallpaper.Id);
+				Check("wallpaper roll exists", after2 > decorBefore, decorBefore + " -> " + after2);
+			}
+		}
+		if (PickerChannelView.Current == null)
+		{
+			Check("request channel view exists", ok: false, "no PickerChannelView");
+			yield break;
+		}
+		Check("request channel view exists", ok: true);
+		PickerEntry belt = Find("Belt");
+		if (belt == null)
+		{
+			yield break;
+		}
+		int beltBefore = CountLetters(em, belt.Id);
+		int handledBefore = PickerRequestHandler.Handled;
+		PickerResult received = null;
+		string rid = PickerNet.NewRequestId();
+		Action<PickerResult> listener = delegate(PickerResult r)
+		{
+			if (r.RequestId == rid)
+			{
+				received = r;
+			}
+		};
+		PickerChannelView.ResultReceived += listener;
+		PickerChannelView.Send(new PickerRequest
+		{
+			Op = PickerRequest.OpSpawn,
+			RequestId = rid,
+			PlayerId = PlayerUpdatePatch.LocalPlayerId,
+			Id = belt.Id,
+			Paid = true,
+			X = PlayerUpdatePatch.LocalPlayerPosition.x,
+			Y = PlayerUpdatePatch.LocalPlayerPosition.y,
+			Z = PlayerUpdatePatch.LocalPlayerPosition.z
+		});
+		float until = Time.realtimeSinceStartup + 10f;
+		while (received == null && Time.realtimeSinceStartup < until)
+		{
+			yield return null;
+		}
+		PickerChannelView.ResultReceived -= listener;
+		for (int j = 0; j < 30; j++)
+		{
+			yield return null;
+		}
+		Check("request channel loop-back: host handled the request", PickerRequestHandler.Handled > handledBefore);
+		Check("request channel loop-back: reply received", received != null && received.Ok, (received == null) ? "no reply" : received.Message);
+		if (InRestaurant(out em))
+		{
+			int beltAfter = CountLetters(em, belt.Id);
+			Check("request channel loop-back: conveyor blueprint spawned", beltAfter > beltBefore, beltBefore + " -> " + beltAfter);
+		}
+	}
+}

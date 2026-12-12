@@ -11,10 +11,13 @@ public class TrashZoneSystem : GenericSystemBase, IModSystem
 {
 	private EntityQuery _appliances;
 
+	private EntityQuery _money;
+
 	protected override void Initialise()
 	{
 		base.Initialise();
 		_appliances = GetEntityQuery(new QueryHelper().All(typeof(CAppliance), typeof(CPosition)));
+		_money = GetEntityQuery(typeof(SMoney));
 	}
 
 	protected override void OnUpdate()
@@ -28,36 +31,48 @@ public class TrashZoneSystem : GenericSystemBase, IModSystem
 		{
 			return;
 		}
+		DeleteInZone(base.EntityManager, _appliances, _money, TrashZone.Corner, TrashZone.Size, NativeMenu.IsRefundEnabled, out var _);
+	}
+
+	/// <summary>
+	/// Removes every sellable appliance whose position lies in the square zone, optionally refunding its purchase cost.
+	/// Used for the local player and, on the host, for trash requests from other players. Returns the number removed.
+	/// </summary>
+	public static int DeleteInZone(EntityManager em, EntityQuery appliances, EntityQuery money, Vector3 corner, float size, bool refund, out int refundAmount)
+	{
+		refundAmount = 0;
 		if (!ApplianceRegistry.IsReady)
 		{
 			ApplianceRegistry.Build();
 		}
-		int num = 0;
-		NativeArray<Entity> nativeArray = _appliances.ToEntityArray(Allocator.Temp);
-		foreach (Entity item in nativeArray)
+		int removed = 0;
+		using (NativeArray<Entity> entities = appliances.ToEntityArray(Allocator.Temp))
 		{
-			CPosition componentData = base.EntityManager.GetComponentData<CPosition>(item);
-			Vector3 worldPosition = new Vector3(componentData.Position.x, componentData.Position.y, componentData.Position.z);
-			if (!TrashZone.Contains(worldPosition))
+			foreach (Entity entity in entities)
 			{
-				continue;
-			}
-			Appliance anyByID = ApplianceRegistry.GetAnyByID(base.EntityManager.GetComponentData<CAppliance>(item).ID);
-			if (!(anyByID == null) && !anyByID.PreventSale && !anyByID.IsNonInteractive)
-			{
-				if (NativeMenu.IsRefundEnabled)
+				Vector3 position = em.GetComponentData<CPosition>(entity).Position;
+				if (!TrashZone.Contains(corner, size, position))
 				{
-					num += anyByID.PurchaseCost;
+					continue;
 				}
-				base.EntityManager.DestroyEntity(item);
+				Appliance appliance = ApplianceRegistry.GetAnyByID(em.GetComponentData<CAppliance>(entity).ID);
+				if (!(appliance == null) && !appliance.PreventSale && !appliance.IsNonInteractive)
+				{
+					if (refund)
+					{
+						refundAmount += appliance.PurchaseCost;
+					}
+					em.DestroyEntity(entity);
+					removed++;
+				}
 			}
 		}
-		nativeArray.Dispose();
-		if (num > 0)
+		if (refundAmount > 0 && money.CalculateEntityCount() == 1)
 		{
-			SMoney singleton = GetSingleton<SMoney>();
-			singleton.Amount += num;
-			SetSingleton(singleton);
+			SMoney singleton = money.GetSingleton<SMoney>();
+			singleton.Amount += refundAmount;
+			money.SetSingleton(singleton);
 		}
+		return removed;
 	}
 }

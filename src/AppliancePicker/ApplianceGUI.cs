@@ -2,8 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using AppliancePicker.Logic;
+using AppliancePicker.Net;
 using Kitchen;
 using KitchenData;
+using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
@@ -14,14 +17,15 @@ namespace AppliancePicker;
 /// <summary>
 /// F6 picker window (Unity UI).
 /// Header: Free / Original Price toggle · search box · close.
-/// Left: All, Favourites and the pause-menu categories. Right: a grid of blueprint cards with
-/// the appliance's picture and its in-game name. While searching, only "All" is available.
+/// Left: All, Favourites and the categories (see PickerCategories). Right: a grid of blueprint cards with the
+/// picture, the in-game name and, in original-price mode, the price. Hovering a card shows the same details as
+/// the game's own info card. While searching, only "All" is available.
 /// </summary>
 public class ApplianceGUI : MonoBehaviour
 {
-	private sealed class Card
+	internal sealed class Card
 	{
-		public Appliance Appliance;
+		public PickerEntry Entry;
 
 		public GameObject Root;
 
@@ -33,12 +37,16 @@ public class ApplianceGUI : MonoBehaviour
 
 		public Text Star;
 
+		public GameObject PriceTag;
+
+		public Text Price;
+
 		public bool Rendered;
 	}
 
-	private sealed class SideItem
+	internal sealed class SideItem
 	{
-		public int Index;
+		public string Key;
 
 		public string Label;
 
@@ -47,15 +55,33 @@ public class ApplianceGUI : MonoBehaviour
 		public Image Background;
 
 		public Text Text;
+
+		public int Count;
 	}
 
-	private const int AllIndex = -2;
+	/// <summary>Forwards pointer enter / exit of a card to the window (for the hover card).</summary>
+	private sealed class HoverRelay : MonoBehaviour, IPointerEnterHandler, IEventSystemHandler, IPointerExitHandler
+	{
+		public Action Enter;
 
-	private const int FavouritesIndex = -1;
+		public Action Exit;
+
+		public void OnPointerEnter(PointerEventData eventData)
+		{
+			Enter?.Invoke();
+		}
+
+		public void OnPointerExit(PointerEventData eventData)
+		{
+			Exit?.Invoke();
+		}
+	}
 
 	private const float Width = 1160f;
 
 	private const float Height = 660f;
+
+	private const float TooltipWidth = 360f;
 
 	private static readonly Color Panel = new Color(0.1f, 0.08f, 0.2f, 0.98f);
 
@@ -65,6 +91,8 @@ public class ApplianceGUI : MonoBehaviour
 
 	private static readonly Color BlueprintPaper = new Color(0.17f, 0.38f, 0.7f, 1f);
 
+	private static readonly Color DecorCard = new Color(0.36f, 0.22f, 0.5f, 1f);
+
 	private static readonly Color Lime = new Color(0.55f, 0.75f, 0.18f, 1f);
 
 	private static readonly Color Orange = new Color(0.86f, 0.5f, 0.16f, 1f);
@@ -72,6 +100,8 @@ public class ApplianceGUI : MonoBehaviour
 	private static readonly Color Gold = new Color(1f, 0.82f, 0.25f, 1f);
 
 	private static readonly Color Muted = new Color(1f, 1f, 1f, 0.35f);
+
+	private static ApplianceGUI _instance;
 
 	private Font _font;
 
@@ -89,9 +119,21 @@ public class ApplianceGUI : MonoBehaviour
 
 	private ScrollRect _gridScroll;
 
+	private ScrollRect _sideScroll;
+
 	private RectTransform _gridContent;
 
 	private RectTransform _sideContent;
+
+	private RectTransform _tooltip;
+
+	private TextMeshProUGUI _tooltipTmp;
+
+	private Text _tooltipText;
+
+	private PickerEntry _hovered;
+
+	private bool _tooltipPinned;
 
 	private readonly List<Card> _cards = new List<Card>();
 
@@ -99,7 +141,7 @@ public class ApplianceGUI : MonoBehaviour
 
 	private readonly Queue<Card> _pictureQueue = new Queue<Card>();
 
-	private int _selected = AllIndex;
+	private string _selected = PickerCategories.All;
 
 	private int _visibleCount;
 
@@ -115,8 +157,48 @@ public class ApplianceGUI : MonoBehaviour
 
 	private CursorLockMode _savedCursorLock;
 
+	/// <summary>True while the picker window is open. Other mods (e.g. a mouse-wheel camera zoom) should ignore input then.</summary>
+	public static bool IsOpen => Main.ShowMenu;
+
 	/// <summary>True while the picker is open (kept for compatibility with the old IMGUI window).</summary>
 	public static bool IsSearchFocused => Main.ShowMenu;
+
+	public static ApplianceGUI Instance => _instance;
+
+	/// <summary>Creates the (hidden) picker once; F6 opens it.</summary>
+	public static ApplianceGUI EnsureInstance()
+	{
+		if (_instance == null)
+		{
+			GameObject gameObject = new GameObject("DorysAppliancePickerGUI");
+			UnityEngine.Object.DontDestroyOnLoad(gameObject);
+			_instance = gameObject.AddComponent<ApplianceGUI>();
+		}
+		return _instance;
+	}
+
+	private void Awake()
+	{
+		if (_instance == null)
+		{
+			_instance = this;
+		}
+		SpawnService.RequestFinished += OnRequestFinished;
+	}
+
+	private void OnDestroy()
+	{
+		SpawnService.RequestFinished -= OnRequestFinished;
+		if (_instance == this)
+		{
+			_instance = null;
+		}
+	}
+
+	private void OnRequestFinished(bool ok, string message)
+	{
+		ShowStatus(message);
+	}
 
 	private void Update()
 	{
@@ -137,8 +219,14 @@ public class ApplianceGUI : MonoBehaviour
 			}
 			if (Main.ShowMenu)
 			{
+				if (_builtForLocale != Localisation.CurrentLocale)
+				{
+					Rebuild();
+				}
 				Cursor.visible = true;
 				Cursor.lockState = CursorLockMode.None;
+				RedirectWheel();
+				UpdateTooltip();
 				RenderPictures();
 				UpdateStatus();
 			}
@@ -149,7 +237,7 @@ public class ApplianceGUI : MonoBehaviour
 		}
 	}
 
-	private void SetOpen(bool open)
+	internal void SetOpen(bool open)
 	{
 		if (open)
 		{
@@ -164,31 +252,61 @@ public class ApplianceGUI : MonoBehaviour
 	private void Open()
 	{
 		ApplianceRegistry.Build();
-		if (_root != null && _builtForLocale != Localisation.CurrentLocale)
-		{
-			UnityEngine.Object.Destroy(_root);
-			_root = null;
-			_cards.Clear();
-			_side.Clear();
-		}
-		if (_root == null)
-		{
-			BuildWindow();
-		}
-		if (ApplianceRegistry.IsReady && !_cards.Select((Card c) => c.Appliance.ID).SequenceEqual(ApplianceRegistry.All.Select((Appliance a) => a.ID)))
-		{
-			BuildCards();
-		}
+		EnsureBuilt();
 		EnsureEventSystem();
 		_savedCursorVisible = Cursor.visible;
 		_savedCursorLock = Cursor.lockState;
 		Input.imeCompositionMode = IMECompositionMode.On;
 		Main.ShowMenu = true;
 		_root.SetActive(value: true);
+		HideTooltip();
 		RefreshPrice();
 		Refresh(resetScroll: true);
 		_search.ActivateInputField();
 		EventSystem.current?.SetSelectedGameObject(_search.gameObject);
+	}
+
+	/// <summary>Builds the window for the current language (or rebuilds it after a language change) and its cards.</summary>
+	private void EnsureBuilt()
+	{
+		if (_root != null && _builtForLocale != Localisation.CurrentLocale)
+		{
+			DestroyWindow();
+		}
+		if (_root == null)
+		{
+			BuildWindow();
+		}
+		if (ApplianceRegistry.IsReady && !_cards.Select((Card c) => c.Entry.Id).SequenceEqual(ApplianceRegistry.Entries.Select((PickerEntry e) => e.Id)))
+		{
+			BuildCards();
+		}
+	}
+
+	private void DestroyWindow()
+	{
+		if (_root != null)
+		{
+			UnityEngine.Object.Destroy(_root);
+		}
+		_root = null;
+		_cards.Clear();
+		_side.Clear();
+		_pictureQueue.Clear();
+		_hovered = null;
+	}
+
+	/// <summary>The game language changed while the window was open: rebuild every label in the new language.</summary>
+	private void Rebuild()
+	{
+		string query = (_search != null) ? _search.text : "";
+		DestroyWindow();
+		ApplianceRegistry.Build();
+		EnsureBuilt();
+		_root.SetActive(value: true);
+		_search.text = query;
+		RefreshPrice();
+		Refresh(resetScroll: true);
 	}
 
 	private void Close()
@@ -207,6 +325,7 @@ public class ApplianceGUI : MonoBehaviour
 			{
 				EventSystem.current.SetSelectedGameObject(null);
 			}
+			HideTooltip();
 			_root.SetActive(value: false);
 		}
 		Input.imeCompositionMode = IMECompositionMode.Auto;
@@ -284,10 +403,10 @@ public class ApplianceGUI : MonoBehaviour
 		closeText.text = "×";
 		close.onClick.AddListener(Close);
 		Place(Box(w, "HeaderLine", Lime), 0f, 64f, Width, 3f);
-		ScrollRect sideScroll = MakeScroll(w, "Sidebar", 16f, 78f, 200f, 534f, out _sideContent);
-		sideScroll.GetComponent<Image>().color = Dark;
+		_sideScroll = MakeScroll(w, "Sidebar", 16f, 78f, 200f, 534f, out _sideContent);
+		_sideScroll.GetComponent<Image>().color = Dark;
 		VerticalLayoutGroup list = _sideContent.gameObject.AddComponent<VerticalLayoutGroup>();
-		list.spacing = 6f;
+		list.spacing = 4f;
 		list.padding = new RectOffset(4, 4, 4, 4);
 		list.childControlHeight = true;
 		list.childControlWidth = true;
@@ -304,19 +423,84 @@ public class ApplianceGUI : MonoBehaviour
 		grid.constraintCount = 6;
 		_gridContent.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
 		_status = MakeText(w, "Status", 20f, 620f, Width - 40f, 32f, 16, TextAnchor.MiddleLeft);
-		AddSideItem(AllIndex, L10n.T("All"));
-		AddSideItem(FavouritesIndex, L10n.T("★ Favourites"));
-		for (int i = 0; i <= NativeMenu.Categories.Length; i++)
+		foreach (SidebarCategory category in PickerCategories.Build())
 		{
-			AddSideItem(i, (i < NativeMenu.Categories.Length) ? L10n.T(NativeMenu.Categories[i].label) : L10n.T("Other"));
+			AddSideItem(category.Key, category.Label);
 		}
+		BuildTooltip();
 		_root.SetActive(value: false);
 	}
 
-	private void AddSideItem(int index, string label)
+	private void BuildTooltip()
 	{
-		GameObject gameObject = Box(_sideContent, "Category", Blueprint);
-		gameObject.AddComponent<LayoutElement>().preferredHeight = 40f;
+		GameObject box = Box(_root.transform, "HoverCard", new Color(0.04f, 0.03f, 0.09f, 0.97f));
+		box.GetComponent<Image>().raycastTarget = false;
+		_tooltip = box.GetComponent<RectTransform>();
+		_tooltip.anchorMin = _tooltip.anchorMax = new Vector2(0.5f, 0.5f);
+		_tooltip.pivot = new Vector2(0f, 1f);
+		_tooltip.sizeDelta = new Vector2(TooltipWidth + 28f, 100f);
+		RectTransform edge = Box(box.transform, "Edge", Lime).GetComponent<RectTransform>();
+		edge.anchorMin = new Vector2(0f, 0f);
+		edge.pivot = new Vector2(0f, 0.5f);
+		edge.anchorMax = new Vector2(0f, 1f);
+		edge.offsetMin = Vector2.zero;
+		edge.offsetMax = new Vector2(4f, 0f);
+		edge.GetComponent<Image>().raycastTarget = false;
+		_tooltipTmp = null;
+		_tooltipText = null;
+		TMP_FontAsset gameFont = GameFont();
+		if (gameFont != null)
+		{
+			try
+			{
+				GameObject textObject = new GameObject("Text", typeof(RectTransform));
+				textObject.transform.SetParent(box.transform, worldPositionStays: false);
+				Place(textObject, 16f, 12f, TooltipWidth, 80f);
+				_tooltipTmp = textObject.AddComponent<TextMeshProUGUI>();
+				_tooltipTmp.font = gameFont;
+				_tooltipTmp.fontSize = 16f;
+				_tooltipTmp.color = Color.white;
+				_tooltipTmp.richText = true;
+				_tooltipTmp.enableWordWrapping = true;
+				_tooltipTmp.raycastTarget = false;
+				_tooltipTmp.alignment = TextAlignmentOptions.TopLeft;
+			}
+			catch (Exception ex)
+			{
+				UnityEngine.Debug.LogWarning("[Dory's Appliance Picker] TextMeshPro hover card unavailable, using plain text: " + ex.Message);
+				_tooltipTmp = null;
+			}
+		}
+		if (_tooltipTmp == null)
+		{
+			_tooltipText = MakeText(box.transform, "Text", 16f, 12f, TooltipWidth, 80f, 16, TextAnchor.UpperLeft);
+			_tooltipText.supportRichText = true;
+			_tooltipText.verticalOverflow = VerticalWrapMode.Overflow;
+		}
+		box.SetActive(value: false);
+	}
+
+	/// <summary>The game's own TextMeshPro font (with the per-language fallback), so sprites and icons render like in the game.</summary>
+	private static TMP_FontAsset GameFont()
+	{
+		try
+		{
+			Dictionary<KitchenData.Font, TMP_FontAsset> fonts = GameData.Main?.GlobalLocalisation?.Fonts;
+			if (fonts != null && fonts.TryGetValue(KitchenData.Font.Default, out var font))
+			{
+				return font;
+			}
+		}
+		catch (Exception)
+		{
+		}
+		return null;
+	}
+
+	private void AddSideItem(string key, string label)
+	{
+		GameObject gameObject = Box(_sideContent, "Category " + key, Blueprint);
+		gameObject.AddComponent<LayoutElement>().preferredHeight = 34f;
 		Button button = gameObject.AddComponent<Button>();
 		ColorBlock colors = button.colors;
 		colors.highlightedColor = new Color(1.2f, 1.2f, 1.2f, 1f);
@@ -324,19 +508,19 @@ public class ApplianceGUI : MonoBehaviour
 		button.colors = colors;
 		SideItem item = new SideItem
 		{
-			Index = index,
+			Key = key,
 			Label = label,
 			Button = button,
 			Background = gameObject.GetComponent<Image>(),
-			Text = MakeText(gameObject.transform, "Label", 12f, 0f, 176f, 40f, 17, TextAnchor.MiddleLeft)
+			Text = MakeText(gameObject.transform, "Label", 12f, 0f, 176f, 34f, 16, TextAnchor.MiddleLeft)
 		};
 		item.Text.horizontalOverflow = HorizontalWrapMode.Wrap;
 		item.Text.resizeTextForBestFit = true;
 		item.Text.resizeTextMinSize = 11;
-		item.Text.resizeTextMaxSize = 17;
+		item.Text.resizeTextMaxSize = 16;
 		button.onClick.AddListener(delegate
 		{
-			Select(item.Index);
+			Select(item.Key);
 		});
 		_side.Add(item);
 	}
@@ -349,15 +533,15 @@ public class ApplianceGUI : MonoBehaviour
 		}
 		_cards.Clear();
 		_pictureQueue.Clear();
-		foreach (Appliance appliance in ApplianceRegistry.All)
+		foreach (PickerEntry entry in ApplianceRegistry.Entries)
 		{
-			_cards.Add(MakeCard(appliance));
+			_cards.Add(MakeCard(entry));
 		}
 	}
 
-	private Card MakeCard(Appliance appliance)
+	private Card MakeCard(PickerEntry entry)
 	{
-		GameObject gameObject = Box(_gridContent, "Appliance " + appliance.ID, Blueprint);
+		GameObject gameObject = Box(_gridContent, "Entry " + entry.Id, entry.IsDecor ? DecorCard : Blueprint);
 		Button button = gameObject.AddComponent<Button>();
 		ColorBlock colors = button.colors;
 		colors.highlightedColor = new Color(1.25f, 1.25f, 1.25f, 1f);
@@ -374,27 +558,37 @@ public class ApplianceGUI : MonoBehaviour
 		placeholder.text = "…";
 		placeholder.color = Muted;
 		Text name = MakeText(gameObject.transform, "Name", 4f, 126f, 130f, 44f, 15, TextAnchor.MiddleCenter);
-		name.text = ApplianceRegistry.GetDisplayName(appliance);
+		name.text = ApplianceRegistry.GetDisplayName(entry);
 		name.resizeTextForBestFit = true;
 		name.resizeTextMinSize = 10;
 		name.resizeTextMaxSize = 15;
+		GameObject priceTag = Place(Box(gameObject.transform, "PriceTag", new Color(0.05f, 0.04f, 0.11f, 0.85f)), 4f, 4f, 64f, 24f);
+		priceTag.GetComponent<Image>().raycastTarget = false;
+		Text priceText = MakeText(priceTag.transform, "Price", 0f, 0f, 64f, 24f, 14, TextAnchor.MiddleCenter);
+		priceText.color = Gold;
+		priceText.resizeTextForBestFit = true;
+		priceText.resizeTextMinSize = 9;
+		priceText.resizeTextMaxSize = 14;
 		Text starText;
 		Button star = MakeButton(gameObject.transform, "Favourite", 106f, 4f, 28f, 28f, new Color(0f, 0f, 0f, 0.35f), out starText, 18);
 		Card card = new Card
 		{
-			Appliance = appliance,
+			Entry = entry,
 			Root = gameObject,
 			Icon = icon,
 			Placeholder = placeholder,
 			Name = name,
-			Star = starText
+			Star = starText,
+			PriceTag = priceTag,
+			Price = priceText
 		};
 		UpdateStar(card);
+		UpdateCardPrice(card, NativeMenu.SpawnAtOriginalPrice);
 		star.onClick.AddListener(delegate
 		{
-			ApplianceRegistry.ToggleFavourite(card.Appliance);
+			ApplianceRegistry.ToggleFavourite(card.Entry.Id);
 			UpdateStar(card);
-			if (_selected == FavouritesIndex)
+			if (_selected == PickerCategories.Favourites)
 			{
 				Refresh(resetScroll: false);
 			}
@@ -405,58 +599,82 @@ public class ApplianceGUI : MonoBehaviour
 		});
 		button.onClick.AddListener(delegate
 		{
-			Spawn(card.Appliance);
+			Spawn(card.Entry);
 		});
+		HoverRelay hover = gameObject.AddComponent<HoverRelay>();
+		hover.Enter = delegate
+		{
+			_tooltipPinned = false;
+			ShowTooltip(card.Entry);
+		};
+		hover.Exit = delegate
+		{
+			if (_hovered == card.Entry && !_tooltipPinned)
+			{
+				HideTooltip();
+			}
+		};
 		return card;
 	}
 
 	private static void UpdateStar(Card card)
 	{
-		bool favourite = ApplianceRegistry.IsFavourite(card.Appliance);
+		bool favourite = ApplianceRegistry.IsFavourite(card.Entry.Id);
 		card.Star.text = (favourite ? "★" : "☆");
 		card.Star.color = (favourite ? Gold : Color.white);
 	}
 
-	private void Spawn(Appliance appliance)
+	/// <summary>Price shown on a card: the blueprint's purchase cost in original-price mode, nothing in free mode.</summary>
+	internal static string PriceLabel(PickerEntry entry, bool originalPrice)
 	{
-		string name = ApplianceRegistry.GetDisplayName(appliance);
-		try
+		if (!originalPrice)
 		{
-			NativeMenu.Spawn(appliance);
-			ShowStatus(NativeMenu.SpawnAtOriginalPrice ? L10n.F("Spawned: {0} (price {1})", name, appliance.PurchaseCost) : L10n.F("Spawned: {0} (free)", name));
+			return "";
 		}
-		catch (Exception ex)
+		if (entry.Appliance == null || entry.Appliance.PurchaseCost <= 0)
 		{
-			ShowStatus(L10n.F("Failed to spawn {0}: {1}", name, ex.Message));
-			UnityEngine.Debug.LogError("[Dory's Appliance Picker] Failed to spawn " + ApplianceRegistry.GetName(appliance) + ": " + ex);
+			return L10n.T("Free");
+		}
+		return "$" + entry.Appliance.PurchaseCost;
+	}
+
+	private static void UpdateCardPrice(Card card, bool originalPrice)
+	{
+		string label = PriceLabel(card.Entry, originalPrice);
+		card.Price.text = label;
+		card.PriceTag.SetActive(label.Length > 0);
+	}
+
+	private void Spawn(PickerEntry entry)
+	{
+		string name = ApplianceRegistry.GetDisplayName(entry);
+		bool originalPrice = NativeMenu.SpawnAtOriginalPrice;
+		string error;
+		switch (SpawnService.Spawn(entry, originalPrice, out error))
+		{
+		case SpawnService.Outcome.Spawned:
+			ShowStatus((originalPrice && entry.Appliance != null) ? L10n.F("Spawned: {0} (price {1})", name, entry.Appliance.PurchaseCost) : L10n.F("Spawned: {0} (free)", name));
+			break;
+		case SpawnService.Outcome.Requested:
+			ShowStatus(L10n.F("Asked the host to spawn {0}…", name));
+			break;
+		case SpawnService.Outcome.NoChannel:
+			ShowStatus(L10n.T("The host doesn't run the same version of this mod, so you can't spawn in this game."));
+			break;
+		default:
+			ShowStatus(L10n.F("Failed to spawn {0}: {1}", name, error));
+			break;
 		}
 	}
 
-	private void Select(int index)
+	private void Select(string key)
 	{
-		if (_query.Length > 0 && index != AllIndex)
+		if (_query.Length > 0 && key != PickerCategories.All)
 		{
 			return;
 		}
-		_selected = index;
+		_selected = key;
 		Refresh(resetScroll: true);
-	}
-
-	private bool InCategory(Appliance appliance, int index)
-	{
-		switch (index)
-		{
-		case AllIndex:
-			return true;
-		case FavouritesIndex:
-			return ApplianceRegistry.IsFavourite(appliance);
-		default:
-			if (index < NativeMenu.Categories.Length)
-			{
-				return (appliance.ShoppingTags & NativeMenu.Categories[index].tag) != 0;
-			}
-			return NativeMenu.Categories.All(((ShoppingTags tag, string label) c) => (appliance.ShoppingTags & c.tag) == 0);
-		}
 	}
 
 	private void Refresh(bool resetScroll)
@@ -468,13 +686,13 @@ public class ApplianceGUI : MonoBehaviour
 		_query = _search.text.Trim();
 		if (_query.Length > 0)
 		{
-			_selected = AllIndex;
+			_selected = PickerCategories.All;
 		}
 		_pictureQueue.Clear();
 		_visibleCount = 0;
 		foreach (Card card in _cards)
 		{
-			bool visible = ApplianceRegistry.MatchesSearch(card.Appliance, _query) && InCategory(card.Appliance, _selected);
+			bool visible = ApplianceRegistry.MatchesSearch(card.Entry, _query) && PickerCategories.InCategory(card.Entry, _selected);
 			card.Root.SetActive(visible);
 			if (visible)
 			{
@@ -492,6 +710,10 @@ public class ApplianceGUI : MonoBehaviour
 				_pictureQueue.Enqueue(card);
 			}
 		}
+		if (_hovered != null && !_cards.Any((Card c) => c.Entry == _hovered && c.Root.activeSelf))
+		{
+			HideTooltip();
+		}
 		UpdateSidebar();
 		if (resetScroll)
 		{
@@ -505,12 +727,13 @@ public class ApplianceGUI : MonoBehaviour
 		bool searching = _query.Length > 0;
 		foreach (SideItem item in _side)
 		{
-			int count = ApplianceRegistry.All.Count((Appliance a) => InCategory(a, item.Index));
-			item.Text.text = item.Label + "  (" + count + ")";
-			item.Button.interactable = !searching || item.Index == AllIndex;
-			item.Background.color = ((item.Index == _selected) ? Lime : Blueprint);
+			item.Count = ApplianceRegistry.Entries.Count((PickerEntry e) => PickerCategories.InCategory(e, item.Key));
+			item.Text.text = item.Label + "  (" + item.Count + ")";
+			item.Button.interactable = !searching || item.Key == PickerCategories.All;
+			item.Background.color = ((item.Key == _selected) ? Lime : Blueprint);
 			item.Text.color = (item.Button.interactable ? Color.white : Muted);
-			item.Button.gameObject.SetActive(item.Index < 0 || count > 0);
+			bool always = item.Key == PickerCategories.All || item.Key == PickerCategories.Favourites;
+			item.Button.gameObject.SetActive(always || item.Count > 0);
 		}
 	}
 
@@ -519,6 +742,14 @@ public class ApplianceGUI : MonoBehaviour
 		bool originalPrice = NativeMenu.SpawnAtOriginalPrice;
 		_priceText.text = (originalPrice ? L10n.T("Spawn: Original Price") : L10n.T("Spawn: Free"));
 		_priceBackground.color = (originalPrice ? Orange : Lime);
+		foreach (Card card in _cards)
+		{
+			UpdateCardPrice(card, originalPrice);
+		}
+		if (_hovered != null)
+		{
+			ShowTooltip(_hovered);
+		}
 	}
 
 	private void TogglePrice()
@@ -531,7 +762,7 @@ public class ApplianceGUI : MonoBehaviour
 	private void ShowStatus(string message)
 	{
 		_statusMessage = message;
-		_statusUntil = Time.unscaledTime + 3f;
+		_statusUntil = Time.unscaledTime + 4f;
 	}
 
 	private void UpdateStatus()
@@ -541,13 +772,112 @@ public class ApplianceGUI : MonoBehaviour
 			_status.text = L10n.T("Appliance list not loaded yet") + (string.IsNullOrEmpty(ApplianceRegistry.LastError) ? "" : (": " + ApplianceRegistry.LastError));
 			return;
 		}
-		string text = ((_query.Length > 0) ? L10n.F("{0} results for \"{1}\"", _visibleCount, _query) : L10n.F("Showing {0} / {1} appliances", _visibleCount, ApplianceRegistry.All.Count));
+		string text = ((_query.Length > 0) ? L10n.F("{0} results for \"{1}\"", _visibleCount, _query) : L10n.F("Showing {0} / {1} items", _visibleCount, ApplianceRegistry.Entries.Count));
 		text = text + "   ·   " + L10n.T("Click a blueprint to spawn · ☆ favourite · F6 / Esc to close");
 		if (Time.unscaledTime < _statusUntil)
 		{
 			text = _statusMessage + "      " + text;
 		}
 		_status.text = text;
+	}
+
+	/// <summary>
+	/// The mouse wheel only ever scrolls the picker: over the sidebar it scrolls the sidebar, anywhere else in the
+	/// window (or on the dimmed background) it scrolls the grid. The full-screen shade keeps the pointer "over UI".
+	/// </summary>
+	private void RedirectWheel()
+	{
+		float wheel = Input.mouseScrollDelta.y;
+		if (Mathf.Approximately(wheel, 0f) || _gridScroll == null)
+		{
+			return;
+		}
+		Vector2 mouse = Input.mousePosition;
+		if (RectTransformUtility.RectangleContainsScreenPoint(_gridScroll.viewport, mouse, null) || RectTransformUtility.RectangleContainsScreenPoint(_sideScroll.viewport, mouse, null))
+		{
+			return;
+		}
+		float overflow = _gridContent.rect.height - _gridScroll.viewport.rect.height;
+		if (overflow > 1f)
+		{
+			_gridScroll.verticalNormalizedPosition = Mathf.Clamp01(_gridScroll.verticalNormalizedPosition + wheel * _gridScroll.scrollSensitivity / overflow);
+		}
+	}
+
+	private void ShowTooltip(PickerEntry entry)
+	{
+		if (_tooltip == null || entry == null)
+		{
+			return;
+		}
+		_hovered = entry;
+		string text;
+		List<DetailRow> rows = ApplianceDetails.GetRows(entry, NativeMenu.SpawnAtOriginalPrice);
+		if (_tooltipTmp != null)
+		{
+			text = RichText.Compose(rows, textMeshPro: true, L10n.IsChinese);
+			_tooltipTmp.text = text;
+			float height = _tooltipTmp.GetPreferredValues(text, TooltipWidth, 0f).y;
+			_tooltipTmp.rectTransform.sizeDelta = new Vector2(TooltipWidth, height);
+			_tooltip.sizeDelta = new Vector2(TooltipWidth + 28f, height + 24f);
+		}
+		else
+		{
+			text = RichText.Compose(rows, textMeshPro: false, L10n.IsChinese);
+			_tooltipText.text = text;
+			float height = _tooltipText.preferredHeight;
+			_tooltipText.rectTransform.sizeDelta = new Vector2(TooltipWidth, height);
+			_tooltip.sizeDelta = new Vector2(TooltipWidth + 28f, height + 24f);
+		}
+		_tooltip.gameObject.SetActive(value: true);
+		_tooltip.SetAsLastSibling();
+		UpdateTooltip();
+	}
+
+	private void HideTooltip()
+	{
+		_hovered = null;
+		_tooltipPinned = false;
+		if (_tooltip != null)
+		{
+			_tooltip.gameObject.SetActive(value: false);
+		}
+	}
+
+	private void UpdateTooltip()
+	{
+		if (_tooltip == null || _hovered == null || _tooltipPinned)
+		{
+			return;
+		}
+		PlaceTooltip(Input.mousePosition);
+	}
+
+	/// <summary>Puts the hover card next to a screen point, kept inside the screen.</summary>
+	private void PlaceTooltip(Vector2 screenPoint)
+	{
+		RectTransform canvasRect = _root.GetComponent<RectTransform>();
+		Canvas canvas = _root.GetComponent<Canvas>();
+		Camera camera = (canvas.renderMode == RenderMode.ScreenSpaceOverlay) ? null : canvas.worldCamera;
+		if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(canvasRect, screenPoint, camera, out var local))
+		{
+			return;
+		}
+		Rect area = canvasRect.rect;
+		Vector2 size = _tooltip.sizeDelta;
+		float x = local.x + 20f;
+		float y = local.y - 20f;
+		if (x + size.x > area.xMax)
+		{
+			x = local.x - 20f - size.x;
+		}
+		if (y - size.y < area.yMin)
+		{
+			y = area.yMin + size.y;
+		}
+		x = Mathf.Max(area.xMin, x);
+		y = Mathf.Min(area.yMax, y);
+		_tooltip.anchoredPosition = new Vector2(x, y);
 	}
 
 	/// <summary>Renders blueprint pictures a few at a time (about 8 ms per frame) so opening the window never stalls.</summary>
@@ -564,7 +894,8 @@ public class ApplianceGUI : MonoBehaviour
 			card.Rendered = true;
 			try
 			{
-				Texture2D picture = ((card.Appliance.Prefab != null) ? PrefabSnapshot.GetApplianceSnapshot(card.Appliance.Prefab) : null);
+				GameObject prefab = (card.Entry.Decor != null) ? GameData.Main?.DecoratorPrefabView?.GetPrefab(card.Entry.Decor) : card.Entry.Appliance.Prefab;
+				Texture2D picture = ((prefab != null) ? PrefabSnapshot.GetApplianceSnapshot(prefab) : null);
 				if (picture != null)
 				{
 					card.Icon.texture = picture;
@@ -579,10 +910,75 @@ public class ApplianceGUI : MonoBehaviour
 			catch (Exception ex)
 			{
 				card.Placeholder.text = L10n.T("No preview");
-				UnityEngine.Debug.LogWarning("[Dory's Appliance Picker] No picture for " + ApplianceRegistry.GetName(card.Appliance) + ": " + ex.Message);
+				UnityEngine.Debug.LogWarning("[Dory's Appliance Picker] No picture for " + ApplianceRegistry.GetDisplayName(card.Entry) + ": " + ex.Message);
 			}
 		}
 	}
+
+	// ---------------------------------------------------------------- self-test hooks
+
+	internal GameObject RootObject => _root;
+
+	internal IReadOnlyList<Card> Cards => _cards;
+
+	internal IReadOnlyList<SideItem> Sidebar => _side;
+
+	internal string SelectedKey => _selected;
+
+	internal int PendingPictures => _pictureQueue.Count;
+
+	internal string TooltipText => (_tooltip == null || !_tooltip.gameObject.activeSelf) ? "" : ((_tooltipTmp != null) ? _tooltipTmp.text : _tooltipText.text);
+
+	internal bool TooltipUsesTextMeshPro => _tooltipTmp != null;
+
+	internal void TestOpen()
+	{
+		if (!Main.ShowMenu)
+		{
+			Open();
+		}
+	}
+
+	internal void TestClose()
+	{
+		Close();
+	}
+
+	internal void TestSelect(string key)
+	{
+		_search.text = "";
+		Select(key);
+	}
+
+	internal void TestSearch(string text)
+	{
+		_search.text = text;
+		Refresh(resetScroll: true);
+	}
+
+	internal void TestRefreshPrice()
+	{
+		RefreshPrice();
+	}
+
+	/// <summary>Shows the hover card for an entry, pinned at a point in the window (as if the mouse rested on it).</summary>
+	internal void TestHover(PickerEntry entry, Vector2 screenPoint)
+	{
+		ShowTooltip(entry);
+		_tooltipPinned = true;
+		PlaceTooltip(screenPoint);
+	}
+
+	internal void TestRenderAllPictures(int budgetMs)
+	{
+		Stopwatch stopwatch = Stopwatch.StartNew();
+		while (_pictureQueue.Count > 0 && stopwatch.ElapsedMilliseconds < budgetMs)
+		{
+			RenderPictures();
+		}
+	}
+
+	// ---------------------------------------------------------------- UI helpers
 
 	private static GameObject Box(Transform parent, string name, Color colour)
 	{

@@ -1,8 +1,8 @@
 # PlateUp-AppliancePicker
 
-An improved version of **Dory's Appliance Picker** for PlateUp!: a cleaner F6 spawner window, localisation, and input blocking.
+An improved version of **Dory's Appliance Picker** for PlateUp!: a cleaner F6 spawner window with sensible categories, hover details, prices, wallpapers and floors, multiplayer support for every player, localisation and input blocking.
 
-**Dory's Appliance Picker** 的改进版：更清晰的 F6 家具生成窗口、多语言支持、输入拦截。
+**Dory's Appliance Picker** 的改进版：更清晰的 F6 家具生成窗口（合理分类、悬停详情、价格、墙纸和地板）、所有玩家都能用的联机支持、多语言、输入拦截。
 
 | | |
 |---|---|
@@ -21,7 +21,15 @@ An improved version of **Dory's Appliance Picker** for PlateUp!: a cleaner F6 sp
 | Language / 语言 | English | Follows the game's interface language automatically (English, 简体/繁體中文) / 自动跟随游戏界面语言 |
 | Input / 输入 | Clicks and typing also reached the game / 点击和打字会传到游戏里 | Game input is blocked while the window is open, including the closing click/key / 窗口打开时游戏收不到输入，关闭时的那次点击/按键也会被拦截 |
 | Favourites / 收藏 | Lost on restart / 重启后丢失 | Saved across sessions / 重启后保留 |
-| Pause menu / 暂停菜单 | English | Localised; translated names in the A–Z view also show the asset name / 已本地化；A–Z 视图中译名后附带资源名 |
+| Pause menu / 暂停菜单 | English | Localised; uses the same categories as the F6 window (incl. wallpapers and floors); translated names in the A–Z view also show the asset name<br>已本地化；分类与 F6 窗口相同（含墙纸和地板）；A–Z 视图中译名后附带资源名 |
+| Categories / 分类 | Shop tags (Cooking, Plumbing, …) plus a catch-all "Other" / 商店标签（烹饪、清洗……）外加一个「其他」 | All · Favourites · Ingredients · Kitchen · Automation · Dining · Research · one entry per decoration series (Exclusive, Affordable, Charming, Formal, Refined …) · Other decorations · Beautify. No "Other" any more<br>全部 · 收藏 · 食材 · 厨房 · 自动化 · 餐厅 · 研究 · 每个装饰系列一项（独家美味、实惠、魅力、庄重、雅致……）· 其他装饰 · 美化。不再有「其他」 |
+| Item list / 物品列表 | Every appliance, incl. unfinished, dev-only and broken objects / 所有家具，包括未完成、开发用和异常物品 | Hidden: items without a name, scenery, plants, test/duplicate objects, items you can never get in a run, and purely cosmetic decorations with no effect (e.g. seasonal event decorations)<br>隐藏：没有名称的、场景物件、植物、测试/重复物件、正常游戏中拿不到的，以及没有任何效果的纯装饰品（例如节日活动装饰） |
+| Wallpapers & floors / 墙纸和地板 | Not available / 不支持 | "Beautify" spawns wallpaper and floor rolls (always free, like in the shop) / 「美化」可生成墙纸和地板（与商店一样始终免费） |
+| Price / 价格 | Only a setting / 只有一个设置项 | In original-price mode every card shows the blueprint's price / 原价模式下每张卡片显示蓝图价格 |
+| Details / 详情 | None / 无 | Hovering a card shows what it does, like the game's own info card: name, description, decoration points, tags, effect sections with range, upgradable / enchantable, price<br>鼠标悬停显示与游戏信息卡相同的内容：名称、描述、装饰值、标签、带范围的效果说明、可升级/可附魔、价格 |
+| Multiplayer / 联机 | Only the host could spawn; on other players nothing happened / 只有主机能生成，其他玩家无效 | Every player can open F6 and spawn (and use the trash zone) without anyone's approval: other players' requests are sent to the host, which spawns at the requesting player. Everyone needs the same version of this mod<br>每个玩家都能打开 F6 生成（以及使用删除区域），无需他人同意：其他玩家的请求发给主机，由主机在该玩家位置生成。所有玩家需安装相同版本 |
+| Mouse wheel / 鼠标滚轮 | Reached the game / 会传到游戏 | While the window is open the wheel only scrolls the picker. Other mods can check `AppliancePicker.ApplianceGUI.IsOpen`<br>窗口打开时滚轮只滚动选择器；其他 mod 可检查 `AppliancePicker.ApplianceGUI.IsOpen` |
+| Language change / 切换语言 | — | The window rebuilds itself when the game language changes / 游戏语言改变时窗口自动重建 |
 
 ## Build / 编译
 
@@ -33,6 +41,26 @@ dotnet build src/AppliancePicker.csproj -c Release
 Every push to `main` builds the DLL and publishes it as a GitHub Release (`build-N`); pushing a `v*` tag publishes a release with that name.
 
 `lib/` 中是只含 API 签名、不含代码的引用程序集，所以任何环境（包括 CI）都能编译。每次推送到 `main` 都会自动编译，并以 `build-N` 发布到 Releases；推送 `v*` 标签则以该标签名发布。
+
+## Multiplayer / 联机
+
+| | |
+|---|---|
+| How / 原理 | The host keeps one hidden channel entity whose view exists on every player's machine. A player's view sends a request (in a vanilla `NameplateView.ResponseData` string, routed by its own `HandleType`) to `PickerRequestHandler` on the host, which spawns at that player and answers with a vanilla `AchievementDistributionView.ViewData`. No custom network types, so nothing else has to be patched.<br>主机保留一个隐藏的通道实体，每个玩家都有它的 view。玩家通过 view 发送请求（装在原版 `NameplateView.ResponseData` 字符串里，用自有 `HandleType` 路由）给主机的 `PickerRequestHandler`，主机在该玩家位置生成，并用原版 `AchievementDistributionView.ViewData` 回复。没有自定义网络类型，无需额外补丁。 |
+| Host / single player / 主机/单人 | Spawns directly, exactly as before / 与以前完全相同，直接生成 |
+| Requirement / 要求 | Everyone runs the same version of this mod / 所有玩家安装相同版本 |
+
+## Tests / 测试
+
+```sh
+dotnet run --project tests/OfflineTests -- path/to/appliances-dump.json
+```
+
+Offline checks of the catalog rules, the hover text and the channel format against a dump of the game data.
+In-game self-test: start the game with `--apcn-selftest` (optional `--apcn-selftest-wait=SECONDS`, `--apcn-selftest-quit`).
+It writes `result.txt` and screenshots to `D:/Proj/PlateUp/_test/AppliancePicker/`; without the argument it does nothing.
+
+离线测试用游戏数据导出文件检查分类规则、悬停文本和通道格式。游戏内自检：启动参数加 `--apcn-selftest`，结果与截图写入 `D:/Proj/PlateUp/_test/AppliancePicker/`；不加参数时完全不运行。
 
 ## Install / 安装
 
