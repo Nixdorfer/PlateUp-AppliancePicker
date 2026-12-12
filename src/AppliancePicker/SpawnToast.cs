@@ -72,6 +72,9 @@ public class SpawnToast : MonoBehaviour
 	/// <summary>Toasts shown or queued to be shown since start (self-test).</summary>
 	internal static int Shown { get; private set; }
 
+	/// <summary>Texts of the last toasts shown or queued, oldest first (self-test).</summary>
+	internal static readonly List<string> History = new List<string>();
+
 	/// <summary>Toasts waiting for a free slot (self-test).</summary>
 	internal static int Waiting => (_instance == null) ? 0 : _instance._waiting.Count;
 
@@ -157,6 +160,11 @@ public class SpawnToast : MonoBehaviour
 	private void Enter(string text)
 	{
 		Shown++;
+		History.Add(text);
+		if (History.Count > 200)
+		{
+			History.RemoveAt(0);
+		}
 		if (_toasts.Count >= MaxVisible || _waiting.Count > 0)
 		{
 			_waiting.Enqueue(text);

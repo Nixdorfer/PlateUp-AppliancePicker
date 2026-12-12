@@ -196,6 +196,12 @@ public class SpawnPlacer : GenericSystemBase, IModSystem
 		return free;
 	}
 
+	/// <summary>The game's own tile manager (self-test: checks independent of this placer).</summary>
+	public TileManager GameTiles => base.TileManager;
+
+	/// <summary>The lot's bounds, as the game's deliveries use them (self-test).</summary>
+	public Bounds LotBounds => base.Bounds;
+
 	/// <summary>Tiles something lies on (self-test: compare before / after).</summary>
 	public HashSet<(int x, int z)> OccupiedTiles()
 	{

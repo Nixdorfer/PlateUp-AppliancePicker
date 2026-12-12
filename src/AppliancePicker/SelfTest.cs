@@ -44,6 +44,9 @@ public class SelfTest : MonoBehaviour
 
 	private int _providedBefore;
 
+	/// <summary>Toast history length when the run was started (the starting loadout's toasts come after it).</summary>
+	private int _historyAtStart;
+
 	public static bool Enabled
 	{
 		get
@@ -1425,11 +1428,13 @@ public class SelfTest : MonoBehaviour
 			yield return new WaitForSecondsRealtime(1f);
 		}
 		yield return new WaitForSecondsRealtime(5f);
+		yield return HqPlacementChecks();
 		IEnumerator routine = null;
 		Step("start run", delegate
 		{
 			Type type = Type.GetType("Kitchen.BeginRestaurant, Kitchen.FranchiseMode");
 			object instance = type?.GetProperty("Instance", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public)?.GetValue(null);
+			_historyAtStart = SpawnToast.History.Count;
 			routine = instance?.GetType().GetMethod("InitialiseRandomRestaurant")?.Invoke(instance, null) as IEnumerator;
 			Info("start run: scene=" + GameInfo.CurrentScene + " BeginRestaurant=" + (instance != null) + " routine=" + (routine != null) + " localPlayer=" + PlayerUpdatePatch.HasLocalPlayer);
 		});
@@ -1489,6 +1494,7 @@ public class SelfTest : MonoBehaviour
 					NewRunLoadoutChecks(em);
 					LoadoutPlacementChecks(em);
 				});
+				yield return LoadoutToastChecks();
 				yield return CaptureWorld("world_new_run_loadout");
 				yield return RestartDayLoadoutChecks();
 				if (!InRestaurant(out em))
@@ -1759,8 +1765,15 @@ public class SelfTest : MonoBehaviour
 		List<Entity> created = new List<Entity>();
 		int batchKinds = 0;
 		Info("door placement: door " + door + ", " + freeDoor + " free door tiles, spawning " + singles + " + " + batch + " in one frame");
+		TileManager tm = placer.GameTiles;
+		(int x, int z) entrance = PlacementPlanner.Key(door.x, door.z);
+		HashSet<(int x, int z)> gameBefore = new HashSet<(int x, int z)>();
+		HashSet<(int x, int z)> reachBefore = new HashSet<(int x, int z)>();
 		Step("door placement: spawn", delegate
 		{
+			// The game's own view right before spawning (same frame): occupied tiles and the floor walkable from the door.
+			gameBefore = GameOccupiedTiles(tm, placer.LotBounds);
+			reachBefore = GameReachable(tm, entrance);
 			string error;
 			for (int i = 0; i < singles; i++)
 			{
@@ -1781,6 +1794,8 @@ public class SelfTest : MonoBehaviour
 		Check("door placement: every item on its own tile", stacked.Count == 0, string.Join(" ", stacked.ToArray()));
 		List<(int x, int z)> onOccupied = keys.Where(((int x, int z) k) => before.Contains(k)).ToList();
 		Check("door placement: never on a tile that already had furniture / a letter", onOccupied.Count == 0, string.Join(" ", onOccupied.Select(((int x, int z) k) => k.ToString()).ToArray()));
+		List<(int x, int z)> onGameOccupied = keys.Where(((int x, int z) k) => gameBefore.Contains(k)).ToList();
+		Check("door placement: never on a tile the game's TileManager had occupied (" + gameBefore.Count + " occupied before)", gameBefore.Count > 0 && onGameOccupied.Count == 0, string.Join(" ", onGameOccupied.Select(((int x, int z) k) => k.ToString()).ToArray()));
 		int doorCount = Math.Min(freeDoor, total);
 		// The game's "letters spawn inside" option: the post tiles are inside near the players, in the game's order.
 		bool lettersInside = Preferences.Get<bool>(Pref.LettersSpawnInside);
@@ -1847,6 +1862,15 @@ public class SelfTest : MonoBehaviour
 			List<(int x, int z)> unregistered = keys.Where(((int x, int z) k) => placer.GameOccupant(new Vector3(k.x, 0f, k.z)) == default(Entity)).ToList();
 			Check("door placement: the game's TileManager sees every tile as taken", unregistered.Count == 0, unregistered.Count + " not registered: " + string.Join(" ", unregistered.Select(((int x, int z) k) => k.ToString()).ToArray()));
 			Check("door placement: door area used up by exactly these items", placer.FreeDoorTiles() == Math.Max(0, freeDoor - doorCount), placer.FreeDoorTiles() + " free, expected " + Math.Max(0, freeDoor - doorCount));
+			// Reachability by the game's own rules (TileManager.CanReach + occupancy), independent of SpawnPlacer's graph.
+			HashSet<(int x, int z)> reachAfter = GameReachable(tm, entrance);
+			List<(int x, int z)> insideKeys = spots.Where((SpawnPlacer.Spot s) => s.Kind == Placement.Inside || s.Kind == Placement.Indoors).Select((SpawnPlacer.Spot s) => PlacementPlanner.Key(s.Position.x, s.Position.z)).ToList();
+			List<(int x, int z)> notReachableBefore = insideKeys.Where(((int x, int z) k) => !reachBefore.Contains(k)).ToList();
+			Check("door placement: overflow only on floor the players could reach from the door (TileManager)", insideKeys.Count > 0 && notReachableBefore.Count == 0, insideKeys.Count + " inside, not reachable: " + string.Join(" ", notReachableBefore.Select(((int x, int z) k) => k.ToString()).ToArray()));
+			List<(int x, int z)> noAccess = insideKeys.Where(((int x, int z) k) => !Neighbours(k).Any(((int x, int z) n) => reachAfter.Contains(n) && tm.CanReach(new Vector3(n.x, 0f, n.z), new Vector3(k.x, 0f, k.z)))).ToList();
+			Check("door placement: every overflow letter can still be picked up from a walkable tile", noAccess.Count == 0, string.Join(" ", noAccess.Select(((int x, int z) k) => k.ToString()).ToArray()));
+			List<(int x, int z)> cutOff = reachBefore.Where(((int x, int z) t) => !keys.Contains(t) && !reachAfter.Contains(t)).ToList();
+			Check("door placement: no floor cut off by the letters (" + reachBefore.Count + " -> " + reachAfter.Count + " walkable)", cutOff.Count == 0, string.Join(" ", cutOff.Select(((int x, int z) k) => k.ToString()).ToArray()));
 			int removed = 0;
 			foreach (Entity e in created)
 			{
@@ -1861,6 +1885,230 @@ public class SelfTest : MonoBehaviour
 		for (int f = 0; f < 10; f++)
 		{
 			yield return null;
+		}
+		if (InRestaurant(out em))
+		{
+			Step("outside fallback", delegate
+			{
+				OutsideFallbackChecks(placer);
+			});
+		}
+	}
+
+	/// <summary>
+	/// Plans (without spawning) more items than the door area and the free floor inside can take: the rest must go
+	/// outside, one per tile, only on tiles the game itself would deliver to (TileManager.IsSuitableEmptyTile without
+	/// allow_oob: the lot's bounds plus the two rows in front), never inside and never in the door lane.
+	/// </summary>
+	private void OutsideFallbackChecks(SpawnPlacer placer)
+	{
+		TileManager tm = placer.GameTiles;
+		Vector3 door = placer.FrontDoor;
+		(int x, int z) doorKey = PlacementPlanner.Key(door.x, door.z);
+		int count = placer.FreeDoorTiles() + tm.InteriorTileCount() + 30;
+		List<SpawnPlacer.Spot> plan = placer.Plan(count, PlayerUpdatePatch.LocalPlayerPosition);
+		List<(int x, int z)> outside = plan.Where((SpawnPlacer.Spot s) => s.Kind == Placement.Outside).Select((SpawnPlacer.Spot s) => PlacementPlanner.Key(s.Position.x, s.Position.z)).ToList();
+		List<(int x, int z)> distinct = outside.Distinct().ToList();
+		Bounds b = placer.LotBounds;
+		Info("outside fallback: planned " + count + " (" + string.Join(", ", PlacementPlanner.Summarise(plan.Select((SpawnPlacer.Spot s) => s.Kind)).Select(((Placement kind, int count) p) => p.kind + " " + p.count).ToArray()) + "), " + distinct.Count + " distinct outside tiles, lot bounds " + b.min + " .. " + b.max + ": " + string.Join(" ", distinct.Select(((int x, int z) k) => k.x + "," + k.z).ToArray()));
+		Check("outside fallback: used once the door area and the inside are full", distinct.Count > 0, distinct.Count + " outside tiles");
+		List<(int x, int z)> unsuitable = distinct.Where(((int x, int z) k) => !tm.IsSuitableEmptyTile(new Vector3(k.x, 0f, k.z))).ToList();
+		Check("outside fallback: only tiles the game itself delivers to (IsSuitableEmptyTile, vanilla bounds)", unsuitable.Count == 0, string.Join(" ", unsuitable.Select(((int x, int z) k) => k.ToString()).ToArray()));
+		List<(int x, int z)> oob = distinct.Where(((int x, int z) k) => !PlacementPlanner.InDeliveryBounds(k, b.min.x, b.min.z, b.max.x, b.max.z)).ToList();
+		Check("outside fallback: within the lot bounds plus the two rows in front", oob.Count == 0, string.Join(" ", oob.Select(((int x, int z) k) => k.ToString()).ToArray()));
+		List<(int x, int z)> wrong = distinct.Where(((int x, int z) k) => placer.IsInsideTile(new Vector3(k.x, 0f, k.z)) || PlacementPlanner.InDoorLane(k, doorKey)).ToList();
+		Check("outside fallback: never inside, never in the door lane", wrong.Count == 0, string.Join(" ", wrong.Select(((int x, int z) k) => k.ToString()).ToArray()));
+		List<(int x, int z)> taken = distinct.Where(((int x, int z) k) => tm.GetOccupant(new Vector3(k.x, 0f, k.z)) != default(Entity)).ToList();
+		Check("outside fallback: never on an occupied tile (TileManager)", taken.Count == 0, string.Join(" ", taken.Select(((int x, int z) k) => k.ToString()).ToArray()));
+		int stacked = outside.Count - distinct.Count;
+		Info("outside fallback: " + stacked + " item(s) would share the last-resort tile (every free tile used up)");
+	}
+
+	private static IEnumerable<(int x, int z)> Neighbours((int x, int z) t)
+	{
+		yield return (t.x + 1, t.z);
+		yield return (t.x - 1, t.z);
+		yield return (t.x, t.z + 1);
+		yield return (t.x, t.z - 1);
+	}
+
+	/// <summary>Tiles the game's TileManager has an occupant on (Default layer), over the lot plus a margin.</summary>
+	private static HashSet<(int x, int z)> GameOccupiedTiles(TileManager tm, Bounds bounds)
+	{
+		HashSet<(int x, int z)> tiles = new HashSet<(int x, int z)>();
+		for (int x = Mathf.FloorToInt(bounds.min.x) - 3; x <= Mathf.CeilToInt(bounds.max.x) + 3; x++)
+		{
+			for (int z = Mathf.FloorToInt(bounds.min.z) - 4; z <= Mathf.CeilToInt(bounds.max.z) + 3; z++)
+			{
+				if (tm.GetOccupant(new Vector3(x, 0f, z)) != default(Entity))
+				{
+					tiles.Add((x, z));
+				}
+			}
+		}
+		return tiles;
+	}
+
+	/// <summary>
+	/// Room tiles walkable from <paramref name="start" /> by the game's own rules: a step needs TileManager.CanReach
+	/// between the two tiles and no occupant (Default layer) on the next one.
+	/// </summary>
+	private static HashSet<(int x, int z)> GameReachable(TileManager tm, (int x, int z) start)
+	{
+		HashSet<(int x, int z)> seen = new HashSet<(int x, int z)> { start };
+		Queue<(int x, int z)> queue = new Queue<(int x, int z)>();
+		queue.Enqueue(start);
+		while (queue.Count > 0 && seen.Count < 5000)
+		{
+			(int x, int z) tile = queue.Dequeue();
+			foreach ((int x, int z) next in Neighbours(tile))
+			{
+				Vector3 position = new Vector3(next.x, 0f, next.z);
+				if (seen.Contains(next) || tm.GetTile(position).Type == Kitchen.Layouts.RoomType.NoRoom || tm.GetOccupant(position) != default(Entity) || !tm.CanReach(new Vector3(tile.x, 0f, tile.z), position))
+				{
+					continue;
+				}
+				seen.Add(next);
+				queue.Enqueue(next);
+			}
+		}
+		return seen;
+	}
+
+	/// <summary>
+	/// In the HQ (no restaurant door): blueprints go next to the player, one per tile, only on tiles the player can
+	/// walk to (the game's TileManager), never on an occupied tile. Plans 6, then spawns one real Hob letter, shows
+	/// its toast, takes a world screenshot and removes the letter again.
+	/// </summary>
+	private IEnumerator HqPlacementChecks()
+	{
+		World world = World.DefaultGameObjectInjectionWorld;
+		SpawnPlacer placer = SpawnPlacer.For(world);
+		PickerEntry hob = Find("Hob");
+		if (GameInfo.CurrentScene != SceneType.Franchise || placer == null || hob == null || !PlayerUpdatePatch.HasLocalPlayer)
+		{
+			Skip("HQ placement", "not in the HQ with a local player (scene " + GameInfo.CurrentScene + ", placer " + (placer != null) + ")");
+			yield break;
+		}
+		List<(int x, int z)> keys = null;
+		Step("HQ placement: plan", delegate
+		{
+			TileManager tm = placer.GameTiles;
+			Vector3 player = PlayerUpdatePatch.LocalPlayerPosition;
+			(int x, int z) origin = PlacementPlanner.Key(player.x, player.z);
+			Check("HQ placement: no restaurant door in the HQ", !placer.HasDoor);
+			HashSet<(int x, int z)> occupied = GameOccupiedTiles(tm, new Bounds(player, new Vector3(20f, 1f, 20f)));
+			HashSet<(int x, int z)> reach = GameReachable(tm, origin);
+			List<SpawnPlacer.Spot> spots = placer.Plan(6, player);
+			keys = spots.Select((SpawnPlacer.Spot s) => PlacementPlanner.Key(s.Position.x, s.Position.z)).ToList();
+			Info("HQ placement: player " + player + ", " + reach.Count + " walkable tiles, planned " + string.Join(" ", keys.Select(((int x, int z) k) => k.x + "," + k.z).ToArray()));
+			Check("HQ placement: next to the player (kind Player)", spots.Count == 6 && spots.All((SpawnPlacer.Spot s) => s.Kind == Placement.Player), string.Join(",", spots.Select((SpawnPlacer.Spot s) => s.Kind.ToString()).ToArray()));
+			Check("HQ placement: one item per tile", keys.Distinct().Count() == keys.Count);
+			Check("HQ placement: never on an occupied tile (TileManager)", keys.All(((int x, int z) k) => !occupied.Contains(k)), string.Join(" ", keys.Where(((int x, int z) k) => occupied.Contains(k)).Select(((int x, int z) k) => k.ToString()).ToArray()));
+			Check("HQ placement: only tiles the player can walk to (TileManager.CanReach)", reach.Count > 1 && keys.All(reach.Contains), string.Join(" ", keys.Where(((int x, int z) k) => !reach.Contains(k)).Select(((int x, int z) k) => k.ToString()).ToArray()));
+			float first = (keys.Count > 0) ? Mathf.Sqrt(PlacementPlanner.DistanceSq(keys[0], player.x, player.z)) : 99f;
+			float farthest = (keys.Count > 0) ? keys.Max(((int x, int z) k) => Mathf.Sqrt(PlacementPlanner.DistanceSq(k, player.x, player.z))) : 99f;
+			Check("HQ placement: close to the player (first <= 1.6 tiles, all <= 3)", first <= 1.6f && farthest <= 3f, "first " + first.ToString("0.0") + ", farthest " + farthest.ToString("0.0"));
+		});
+		List<Entity> created = new List<Entity>();
+		int historyBefore = SpawnToast.History.Count;
+		Step("HQ placement: spawn", delegate
+		{
+			string error;
+			Check("HQ placement: spawn a Hob blueprint", SpawnService.Spawn(hob, originalPrice: false, out error) == SpawnService.Outcome.Spawned, error);
+			created.AddRange(SpawnService.LastEntities);
+			SpawnPlacer.Spot spot = SpawnService.LastSpots.FirstOrDefault();
+			Check("HQ placement: spawned next to the player", SpawnService.LastSpots.Count == 1 && spot.Kind == Placement.Player && keys != null && keys.Count > 0 && PlacementPlanner.Key(spot.Position.x, spot.Position.z) == keys[0], spot.Kind + "@" + spot.Position);
+		});
+		for (int f = 0; f < 5; f++)
+		{
+			yield return null;
+		}
+		string expected = SpawnToast.Compose(ApplianceRegistry.GetDisplayName(hob), isDecor: false, 1, Placement.Player);
+		List<string> shown = SpawnToast.History.Skip(historyBefore).ToList();
+		Check("HQ placement: toast \"next to you\"", shown.Contains(expected), string.Join(" | ", shown.ToArray()));
+		if (SpawnToast.Canvas != null)
+		{
+			yield return CaptureCanvas(SpawnToast.Canvas, "toast_hq");
+		}
+		yield return CaptureWorld("world_hq_spawn");
+		EntityManager em = world.EntityManager;
+		int removed = 0;
+		foreach (Entity e in created)
+		{
+			if (em.Exists(e))
+			{
+				em.DestroyEntity(e);
+				removed++;
+			}
+		}
+		Info("HQ placement: removed the " + removed + " test letter(s)");
+		yield return new WaitForSecondsRealtime(ToastTiming.Lifetime + 0.5f);
+	}
+
+	/// <summary>
+	/// The starting loadout uses the same placement and announces every blueprint with one toast per kind of place
+	/// ("Hob ×2 (at the door)"), shown once the new restaurant has faded in. Captures the toasts (toast_loadout.png).
+	/// </summary>
+	private IEnumerator LoadoutToastChecks()
+	{
+		Dictionary<int, int> got = StartingLoadout.LastProvided;
+		Placement[] kinds = new Placement[4] { Placement.Door, Placement.Inside, Placement.Indoors, Placement.Outside };
+		// Items announced for one blueprint (sum of the ×N), and in how many toasts.
+		Func<KeyValuePair<int, int>, (int items, int toasts)> matches = delegate(KeyValuePair<int, int> item)
+		{
+			PickerEntry entry = ApplianceRegistry.GetEntry(item.Key);
+			if (entry == null)
+			{
+				return (-1, 0);
+			}
+			string name = ApplianceRegistry.GetDisplayName(entry);
+			int sum = 0;
+			int toasts = 0;
+			foreach (string text in SpawnToast.History.Skip(_historyAtStart))
+			{
+				foreach (Placement kind in kinds)
+				{
+					for (int n = 1; n <= item.Value; n++)
+					{
+						if (text == SpawnToast.Compose(name, entry.IsDecor, n, kind))
+						{
+							sum += n;
+							toasts++;
+						}
+					}
+				}
+			}
+			return (sum, toasts);
+		};
+		Func<KeyValuePair<int, int>, int> announced = (KeyValuePair<int, int> item) => matches(item).items;
+		float until = Time.unscaledTime + 10f;
+		while (Time.unscaledTime < until && !got.All((KeyValuePair<int, int> p) => announced(p) >= p.Value))
+		{
+			yield return null;
+		}
+		yield return new WaitForSecondsRealtime(0.3f);
+		List<string> shown = SpawnToast.History.Skip(_historyAtStart).ToList();
+		Info("starting loadout toasts: " + string.Join(" | ", shown.ToArray()));
+		foreach (KeyValuePair<int, int> item in got)
+		{
+			Check("starting loadout toast: " + SourceName(item.Key) + " ×" + item.Value + " announced", announced(item) == item.Value, announced(item).ToString());
+		}
+		foreach (KeyValuePair<int, int> item in got.Where((KeyValuePair<int, int> p) => p.Value > 1))
+		{
+			(int items, int toasts) m = matches(item);
+			if (m.toasts == 1)
+			{
+				Check("starting loadout toast: " + SourceName(item.Key) + " ×" + item.Value + " in one toast (×N, not one per item)", m.items == item.Value);
+			}
+			else
+			{
+				Info("starting loadout toast: " + SourceName(item.Key) + " ×" + item.Value + " split over " + m.toasts + " places");
+			}
+		}
+		if (SpawnToast.Canvas != null)
+		{
+			yield return CaptureCanvas(SpawnToast.Canvas, "toast_loadout");
 		}
 	}
 
