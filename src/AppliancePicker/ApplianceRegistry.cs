@@ -313,6 +313,7 @@ public static class ApplianceRegistry
 	{
 		List<PoolSource> sources = new List<PoolSource>();
 		List<int> granted = new List<int>();
+		List<int> plantPacks = new List<int>();
 		foreach (Appliance a in data.Get<Appliance>())
 		{
 			if (a == null)
@@ -336,6 +337,10 @@ public static class ApplianceRegistry
 					{
 						source.GrantsBlueprints.Add(bonus.Appliance.ID);
 					}
+					else if (effect is AddCardPackEffect addPack && addPack.Pack != null)
+					{
+						source.AddsPacks.Add(addPack.Pack.ID);
+					}
 				}
 				if (a.GetProperty<CGrantsExtraBlueprint>(out var grants) && grants.ID != 0)
 				{
@@ -350,18 +355,132 @@ public static class ApplianceRegistry
 			if (a is Plant)
 			{
 				granted.AddRange(source.GrantsBlueprints);
+				plantPacks.AddRange(source.AddsPacks);
 			}
 			sources.Add(source);
 		}
+		CardGraph cards = BuildCardGraph(data);
+		cards.StartPacks.AddRange(plantPacks);
+		// Fixed blueprint letters: ProvideStartingEnvelopes (Booking Desk), GiveChristmasConveyor (Belt, Buffet).
+		granted.Add(AssetReference.BookingDesk);
+		granted.Add(AssetReference.Belt);
+		granted.Add(AssetReference.Buffet);
+		Dictionary<int, int> by = new Dictionary<int, int>();
+		Dictionary<int, string> pool = CatalogRules.BlueprintPool(sources, granted, CurrentSeason(), cards, by);
+		GrantedBy = by;
+		return pool;
+	}
+
+	/// <summary>Granted pool appliance ID -> ID of the card or appliance that grants it (0: fixed letter). Set by BuildBlueprintPool.</summary>
+	public static Dictionary<int, int> GrantedBy { get; private set; } = new Dictionary<int, int>();
+
+	/// <summary>
+	/// The unlock cards a run can hand out, as packs -> cards (see CardGraph). Pack cards are filtered only by what
+	/// does not depend on the run: FilterBasic (IsUnlockable unless IgnoreUnlockability) and FilterByType. Packs of an
+	/// unknown type (mods) count as offering every unlockable card.
+	/// </summary>
+	public static CardGraph BuildCardGraph(GameData data)
+	{
+		CardGraph graph = new CardGraph();
+		List<Unlock> unlocks = new List<Unlock>();
 		try
 		{
-			foreach (UnlockCard card in data.Get<UnlockCard>())
+			unlocks = data.Get<Unlock>().Where((Unlock u) => u != null).ToList();
+			foreach (Unlock u in unlocks)
 			{
-				foreach (UnlockEffect effect in card?.Effects ?? new List<UnlockEffect>())
+				CardSource card = new CardSource { Id = u.ID };
+				if (u.HasSubOptions)
 				{
-					if (effect is StartBonusEffect bonus && bonus.Appliance != null)
+					if (u.OptionCard1 != null)
 					{
-						granted.Add(bonus.Appliance.ID);
+						card.Options.Add(u.OptionCard1.ID);
+					}
+					if (u.OptionCard2 != null)
+					{
+						card.Options.Add(u.OptionCard2.ID);
+					}
+				}
+				if (u is UnlockCard unlockCard)
+				{
+					foreach (UnlockEffect effect in unlockCard.Effects ?? new List<UnlockEffect>())
+					{
+						if (effect is StartBonusEffect bonus && bonus.Appliance != null)
+						{
+							card.GrantsBlueprints.Add(bonus.Appliance.ID);
+						}
+						else if (effect is AddCardPackEffect addPack && addPack.Pack != null)
+						{
+							card.AddsPacks.Add(addPack.Pack.ID);
+						}
+					}
+				}
+				graph.Cards.Add(card);
+			}
+			foreach (UnlockPack pack in data.Get<UnlockPack>())
+			{
+				if (pack == null)
+				{
+					continue;
+				}
+				PackSource source = new PackSource { Id = pack.ID };
+				if (pack is CompositeUnlockPack composite)
+				{
+					source.SubPacks.AddRange((composite.Packs ?? new List<UnlockPack>()).Where((UnlockPack p) => p != null).Select((UnlockPack p) => p.ID));
+				}
+				else if (pack is ModularUnlockPack modular)
+				{
+					HashSet<int> seen = new HashSet<int>();
+					foreach (IUnlockSet set in modular.Sets ?? new List<IUnlockSet>())
+					{
+						IEnumerable<Unlock> candidates;
+						try
+						{
+							candidates = set?.GetCardSet(default(UnlockRequest)) ?? Enumerable.Empty<Unlock>();
+						}
+						catch (Exception ex)
+						{
+							Debug.LogWarning("[Dory's Appliance Picker] Card set " + set?.GetType().Name + " of pack " + pack.name + " failed: " + ex.Message);
+							continue;
+						}
+						foreach (Unlock u in candidates)
+						{
+							if (u != null && seen.Add(u.ID) && PassesStaticFilters(modular, u))
+							{
+								source.Cards.Add(u.ID);
+							}
+						}
+					}
+				}
+				else
+				{
+					source.Cards.AddRange(unlocks.Where((Unlock u) => u.IsUnlockable).Select((Unlock u) => u.ID));
+				}
+				graph.Packs.Add(source);
+			}
+			graph.StartPacks.Add(AssetReference.DefaultUnlockPack);
+			foreach (RestaurantSetting setting in data.Get<RestaurantSetting>())
+			{
+				if (setting?.UnlockPack != null)
+				{
+					graph.StartPacks.Add(setting.UnlockPack.ID);
+				}
+				if (setting?.StartingUnlock != null)
+				{
+					graph.StartCards.Add(setting.StartingUnlock.ID);
+				}
+			}
+			foreach (Dish dish in data.Get<Dish>())
+			{
+				for (int level = -20; level <= 20; level++)
+				{
+					if (level == 0 || dish == null)
+					{
+						continue;
+					}
+					ICard heat = data.GetHeatCard(dish, level);
+					if (heat != null)
+					{
+						graph.StartCards.Add(heat.CardID);
 					}
 				}
 			}
@@ -370,11 +489,29 @@ public static class ApplianceRegistry
 		{
 			Debug.LogWarning("[Dory's Appliance Picker] Card scan failed: " + ex2.Message);
 		}
-		// Fixed blueprint letters: ProvideStartingEnvelopes (Booking Desk), GiveChristmasConveyor (Belt, Buffet).
-		granted.Add(AssetReference.BookingDesk);
-		granted.Add(AssetReference.Belt);
-		granted.Add(AssetReference.Buffet);
-		return CatalogRules.BlueprintPool(sources, granted, CurrentSeason());
+		if (!graph.Packs.Any((PackSource p) => graph.StartPacks.Contains(p.Id)))
+		{
+			// No known starting pack in this data: every unlockable card may come up.
+			Debug.LogWarning("[Dory's Appliance Picker] Default unlock pack not found; counting every unlockable card");
+			graph.StartCards.AddRange(unlocks.Where((Unlock u) => u.IsUnlockable).Select((Unlock u) => u.ID));
+		}
+		return graph;
+	}
+
+	private static bool PassesStaticFilters(ModularUnlockPack pack, Unlock card)
+	{
+		foreach (IUnlockFilter filter in pack.Filter ?? new List<IUnlockFilter>())
+		{
+			if (filter is FilterBasic basic && !basic.IgnoreUnlockability && !card.IsUnlockable)
+			{
+				return false;
+			}
+			if (filter is FilterByType byType && byType.ShouldBlockCard(card, new HashSet<int>(), default(UnlockRequest)))
+			{
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/// <summary>Reads everything the catalog rules need from an appliance.</summary>

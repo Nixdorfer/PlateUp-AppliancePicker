@@ -7,6 +7,7 @@ using AppliancePicker.Logic;
 using AppliancePicker.Net;
 using Controllers;
 using Kitchen;
+using Kitchen.ShopBuilder;
 using KitchenData;
 using Unity.Collections;
 using Unity.Entities;
@@ -341,9 +342,28 @@ public class SelfTest : MonoBehaviour
 		{
 			Info("blueprint pool via " + how + ": " + string.Join(", ", (from p in pool where p.Value == how select ApplianceRegistry.AssetName(ApplianceRegistry.GetAnyByID(p.Key)) into n orderby n select n).ToArray()));
 		}
+		Info("blueprint pool, granted by: " + string.Join(", ", (from g in ApplianceRegistry.GrantedBy
+			where pool.ContainsKey(g.Key)
+			select ApplianceRegistry.AssetName(ApplianceRegistry.GetAnyByID(g.Key)) + " <- " + SourceName(g.Value) into s
+			orderby s
+			select s).ToArray()));
+		CardGraph cards = ApplianceRegistry.BuildCardGraph(GameData.Main);
+		Info("card graph: cards=" + cards.Cards.Count + " packs=" + cards.Packs.Count + " startPacks=" + string.Join(",", cards.StartPacks.Distinct().Select(SourceName).ToArray()) + " startCards=" + cards.StartCards.Distinct().Count());
+		List<string> nonUnlockableGrants = (from c in GameData.Main.Get<UnlockCard>()
+			where c != null && !c.IsUnlockable && (c.Effects ?? new List<UnlockEffect>()).Any((UnlockEffect e) => e is StartBonusEffect b && b.Appliance != null)
+			select c.name + (ApplianceRegistry.GrantedBy.ContainsValue(c.ID) ? " (counted: reachable through a pack / sub-option / heat)" : " (not counted)")).ToList();
+		Info("non-unlockable cards with a blueprint bonus: " + string.Join(", ", nonUnlockableGrants.ToArray()));
 		Check("pool matches the registry's", pool.Count == ApplianceRegistry.Pool.Count && pool.Keys.All(ApplianceRegistry.Pool.ContainsKey), pool.Count + " vs " + ApplianceRegistry.Pool.Count);
 		List<string> outside = ApplianceRegistry.All.Where((Appliance a) => !pool.ContainsKey(a.ID)).Select(ApplianceRegistry.AssetName).ToList();
 		Check("every visible appliance is in the blueprint pool", outside.Count == 0, string.Join(", ", outside.ToArray()));
+		// The other direction: a pool appliance may only be hidden for being purely cosmetic.
+		List<string> poolHidden = (from a in GameData.Main.Get<Appliance>()
+			where a != null && pool.ContainsKey(a.ID)
+			let reason = CatalogRules.PoolItemHiddenReason(ApplianceRegistry.FactsOf(a, pool.Keys))
+			where reason != null
+			select ApplianceRegistry.AssetName(a) + " [" + reason + ", " + pool[a.ID] + "]").ToList();
+		Info("pool appliances hidden for a reason other than cosmetic (" + poolHidden.Count + "): " + string.Join(", ", poolHidden.ToArray()));
+		Check("every pool appliance is visible (except pure cosmetics)", poolHidden.Count == 0, string.Join(", ", poolHidden.ToArray()));
 		Season current = Seasons.GetSeason();
 		List<string> shopMissing = GameData.Main.Get<Appliance>().Where((Appliance a) => a != null && (a.IsPurchasable || a.IsPurchasableAsUpgrade) && (a.RestrictedToSeason == Season.Normal || a.RestrictedToSeason == current) && !pool.ContainsKey(a.ID)).Select(ApplianceRegistry.AssetName).ToList();
 		Check("every shop option (CreateShopOptions rule) is in the pool", shopMissing.Count == 0, string.Join(", ", shopMissing.ToArray()));
@@ -378,6 +398,67 @@ public class SelfTest : MonoBehaviour
 		List<string> parcelOnly = GameData.Main.Get<Item>().Where((Item i) => i?.DedicatedProvider != null && !pool.ContainsKey(i.DedicatedProvider.ID)).Select((Item i) => ApplianceRegistry.AssetName(i.DedicatedProvider)).Distinct().OrderBy((string n) => n).ToList();
 		Info("parcel-only ingredient providers (Item.DedicatedProvider, never a blueprint): " + string.Join(", ", parcelOnly.ToArray()));
 		Check("parcel-only providers not visible", parcelOnly.All((string n) => !ApplianceRegistry.All.Any((Appliance a) => ApplianceRegistry.AssetName(a) == n)), string.Join(", ", parcelOnly.ToArray()));
+	}
+
+	/// <summary>Readable name of a card, pack or appliance ID (0 = a fixed blueprint letter).</summary>
+	private static string SourceName(int id)
+	{
+		if (id == 0)
+		{
+			return "fixed letter";
+		}
+		if (GameData.Main.TryGet<Unlock>(id, out var card))
+		{
+			return "card " + card.name;
+		}
+		if (GameData.Main.TryGet<UnlockPack>(id, out var pack))
+		{
+			return "pack " + pack.name;
+		}
+		if (GameData.Main.TryGet<Appliance>(id, out var appliance))
+		{
+			return ApplianceRegistry.AssetName(appliance);
+		}
+		return "#" + id;
+	}
+
+	/// <summary>
+	/// Independent of the pool rule: the game's own shop options (CShopBuilderOption entities made by
+	/// Kitchen.ShopBuilder.CreateShopOptions in this run) must all be in the pool, and every "shop" pool entry must be one.
+	/// </summary>
+	private void LiveShopChecks(EntityManager em)
+	{
+		HashSet<int> live = new HashSet<int>();
+		using (EntityQuery query = em.CreateEntityQuery(typeof(CShopBuilderOption)))
+		{
+			using (NativeArray<CShopBuilderOption> options = query.ToComponentDataArray<CShopBuilderOption>(Allocator.Temp))
+			{
+				foreach (CShopBuilderOption option in options)
+				{
+					live.Add(option.Appliance);
+				}
+			}
+		}
+		if (live.Count == 0)
+		{
+			Skip("live shop options", "no CShopBuilderOption entities in this world");
+			return;
+		}
+		Dictionary<int, string> pool = ApplianceRegistry.Pool;
+		List<string> missing = live.Where((int id) => !pool.ContainsKey(id)).Select(SourceName).ToList();
+		Check("live shop options (CreateShopOptions) are all in the pool", missing.Count == 0, live.Count + " options; missing: " + string.Join(", ", missing.ToArray()));
+		List<string> extra = pool.Where((KeyValuePair<int, string> p) => p.Value == "shop" && !live.Contains(p.Key)).Select((KeyValuePair<int, string> p) => SourceName(p.Key)).ToList();
+		Check("every \"shop\" pool entry is a live shop option", extra.Count == 0, string.Join(", ", extra.ToArray()));
+		List<string> hiddenOptions = new List<string>();
+		foreach (int id in live)
+		{
+			if (ApplianceRegistry.GetEntry(id) == null && GameData.Main.TryGet<Appliance>(id, out var a))
+			{
+				hiddenOptions.Add(SourceName(id) + " [" + CatalogRules.HiddenReason(ApplianceRegistry.FactsOf(a, pool.Keys)) + "]");
+			}
+		}
+		Info("live shop options not shown (" + hiddenOptions.Count + "): " + string.Join(", ", hiddenOptions.ToArray()));
+		Check("live shop options are visible (except pure cosmetics)", hiddenOptions.All((string s) => s.EndsWith("[cosmetic]")), string.Join(", ", hiddenOptions.ToArray()));
 	}
 
 	private void ExpectCategory(string assetName, string key)
@@ -888,6 +969,10 @@ public class SelfTest : MonoBehaviour
 			yield break;
 		}
 		ApplianceRegistry.Build();
+		Step("live shop options", delegate
+		{
+			LiveShopChecks(em);
+		});
 		PickerEntry hob = Find("Hob");
 		PickerEntry wallpaper = ApplianceRegistry.Entries.FirstOrDefault((PickerEntry e) => e.IsDecor && !e.IsFloor);
 		int lettersBefore = (hob != null) ? CountLetters(em, hob.Id) : 0;

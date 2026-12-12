@@ -176,6 +176,8 @@ public static class Program
 		Expect(all, "Teleporter", "Automation");
 		List<string> hiddenNotInPool = hidden.TryGetValue(CatalogRules.NotInBlueprintPool, out var np) ? np : new List<string>();
 		Check("every visible appliance is in the blueprint pool", all.Where((x) => CatalogRules.IsVisible(x.facts)).All((x) => pool.ContainsKey(x.facts.Id)));
+		List<string> poolHidden = all.Where((x) => CatalogRules.PoolItemHiddenReason(x.facts) != null).Select((x) => x.facts.AssetName + " [" + CatalogRules.PoolItemHiddenReason(x.facts) + "]").ToList();
+		Check("every pool appliance is visible (except pure cosmetics)", poolHidden.Count == 0, string.Join(", ", poolHidden));
 		List<string> shopHidden = appliances.Where((JsonElement a) => CatalogRules.InShopOptions(sources.First((PoolSource p) => p.Id == a.GetProperty("ID").GetInt32()), season) && hiddenNotInPool.Contains(a.GetProperty("asset").GetString())).Select((JsonElement a) => a.GetProperty("asset").GetString()).ToList();
 		Check("no shop option is hidden as not-in-pool", shopHidden.Count == 0, string.Join(", ", shopHidden));
 		List<string> upgradeHidden = appliances.Where((JsonElement a) => pool.ContainsKey(a.GetProperty("ID").GetInt32())).SelectMany((JsonElement a) => a.GetProperty("Upgrades").EnumerateArray().Select((JsonElement u) => u.GetString())).Where(hiddenNotInPool.Contains).ToList();
@@ -281,6 +283,47 @@ public static class Program
 		string got = string.Join(",", normal.OrderBy((KeyValuePair<int, string> p) => p.Key).Select((KeyValuePair<int, string> p) => p.Key + ":" + p.Value));
 		Check("pool: shop, upgrade, enchantment, grants; not orphan upgrades", got == "1:shop,2:upgrade,3:enchantment,4:granted,7:shop,8:granted", got);
 		Check("pool: seasonal item only in its season", !normal.ContainsKey(6) && CatalogRules.BlueprintPool(data, null, "Halloween").ContainsKey(6));
+		CardTests();
+	}
+
+	/// <summary>Cards only grant blueprints when a run can hand them out (reachable pack, sub-option, start card).</summary>
+	private static void CardTests()
+	{
+		PoolSource Src(int id, bool shop = false, string season = "Normal") => new PoolSource { Id = id, IsPurchasable = shop, Season = season };
+		// 1 shop item that adds pack 202 (only in Halloween), 2..7 grantable appliances.
+		PoolSource halloweenShop = Src(1, shop: true, season: "Halloween");
+		halloweenShop.AddsPacks.Add(202);
+		List<PoolSource> appliances = new List<PoolSource> { halloweenShop, Src(2), Src(3), Src(4), Src(5), Src(6), Src(7) };
+		CardSource Card(int id, int grants) { CardSource c = new CardSource { Id = id }; c.GrantsBlueprints.Add(grants); return c; }
+		CardSource parent = Card(101, 3);
+		parent.Options.Add(102);
+		CardSource adder = Card(104, 6);
+		adder.AddsPacks.Add(201);
+		CardGraph graph = new CardGraph
+		{
+			Cards = { Card(100, 2), parent, Card(102, 4), Card(103, 5), adder, Card(105, 7), Card(106, 2) },
+			Packs =
+			{
+				new PackSource { Id = 200, Cards = { 100, 101, 104 }, SubPacks = { 203 } },
+				new PackSource { Id = 201, Cards = { 106 } },
+				new PackSource { Id = 202, Cards = { 105 } },
+				new PackSource { Id = 203, Cards = { } },
+				new PackSource { Id = 204, Cards = { 103 } }
+			},
+			StartPacks = { 200 }
+		};
+		Dictionary<int, int> by = new Dictionary<int, int>();
+		Dictionary<int, string> normal = CatalogRules.BlueprintPool(appliances, null, "Normal", graph, by);
+		string got = string.Join(",", normal.OrderBy((KeyValuePair<int, string> p) => p.Key).Select((KeyValuePair<int, string> p) => p.Key + ":" + p.Value));
+		Check("cards: pack card, sub-option and pack-adding card grant; unreachable pack does not", got == "2:granted,3:granted,4:granted,6:granted", got);
+		Check("cards: grantedBy names the card", by.TryGetValue(3, out var c3) && c3 == 101 && by.TryGetValue(4, out var c4) && c4 == 102, string.Join(",", by.Select((KeyValuePair<int, int> p) => p.Key + "<-" + p.Value)));
+		Dictionary<int, string> halloween = CatalogRules.BlueprintPool(appliances, null, "Halloween", graph);
+		Check("cards: pack added by an in-season pool appliance counts", halloween.ContainsKey(7) && !normal.ContainsKey(7));
+		graph.StartCards.Add(103);
+		Check("cards: start card (setting StartingUnlock / heat) counts", CatalogRules.BlueprintPool(appliances, null, "Normal", graph).ContainsKey(5));
+		Check("cards: no card graph -> cards ignored", !CatalogRules.BlueprintPool(appliances, null, "Normal").ContainsKey(2));
+		ApplianceFacts hiddenPoolItem = new ApplianceFacts { Id = 1, AssetName = "X", EnglishName = "X", RuntimeName = "X", HasPrefab = false, InBlueprintPool = true };
+		Check("pool item hidden as scenery is reported", CatalogRules.PoolItemHiddenReason(hiddenPoolItem) == "scenery");
 	}
 
 	private static void PureTests()

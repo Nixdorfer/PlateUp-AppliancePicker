@@ -86,6 +86,52 @@ public sealed class PoolSource
 
 	/// <summary>Blueprints this appliance hands out while it stands in the restaurant (StartBonusEffect, CGrantsExtraBlueprint).</summary>
 	public List<int> GrantsBlueprints = new List<int>();
+
+	/// <summary>Card packs this appliance adds while it stands in the restaurant (AddCardPackEffect in AppliesEffects).</summary>
+	public List<int> AddsPacks = new List<int>();
+}
+
+/// <summary>One unlock card for the blueprint-pool rule (see CatalogRules.BlueprintPool).</summary>
+public sealed class CardSource
+{
+	public int Id;
+
+	/// <summary>Unlock.OptionCard1 / OptionCard2: picking this card offers these sub-cards (DelegateUnlockSystem).</summary>
+	public List<int> Options = new List<int>();
+
+	/// <summary>StartBonusEffect.Appliance of the card's effects.</summary>
+	public List<int> GrantsBlueprints = new List<int>();
+
+	/// <summary>AddCardPackEffect.Pack of the card's effects.</summary>
+	public List<int> AddsPacks = new List<int>();
+}
+
+/// <summary>One unlock pack: the cards it can offer after its static filters, and the packs it delegates to.</summary>
+public sealed class PackSource
+{
+	public int Id;
+
+	public List<int> Cards = new List<int>();
+
+	/// <summary>CompositeUnlockPack.Packs.</summary>
+	public List<int> SubPacks = new List<int>();
+}
+
+/// <summary>
+/// Which cards a normal run can hand out. Cards come from unlock packs: the default pack
+/// (AssetReference.DefaultUnlockPack, FindBonusUnlocks), each restaurant setting's pack (CreateCardSetsFromSetting) and
+/// packs added by cards / appliances (AddCardPackEffect). StartCards are cards applied without a pack: the setting's
+/// StartingUnlock and the heat cards (GameData.GetHeatCard).
+/// </summary>
+public sealed class CardGraph
+{
+	public List<CardSource> Cards = new List<CardSource>();
+
+	public List<PackSource> Packs = new List<PackSource>();
+
+	public List<int> StartPacks = new List<int>();
+
+	public List<int> StartCards = new List<int>();
 }
 
 /// <summary>
@@ -184,6 +230,20 @@ public static class CatalogRules
 	public static bool IsVisible(ApplianceFacts f)
 	{
 		return HiddenReason(f) == null;
+	}
+
+	/// <summary>
+	/// For the "visible == blueprint pool" check: the hidden reason of a pool appliance that is hidden for anything
+	/// other than being purely cosmetic, otherwise null.
+	/// </summary>
+	public static string PoolItemHiddenReason(ApplianceFacts f)
+	{
+		if (f == null || !f.InBlueprintPool)
+		{
+			return null;
+		}
+		string reason = HiddenReason(f);
+		return reason == "cosmetic" ? null : reason;
 	}
 
 	/// <summary>True when the appliance changes anything in a run (process, effect, decoration points, behaviour component).</summary>
@@ -287,14 +347,53 @@ public static class CatalogRules
 	/// Upgrades.Random() or Enchantments.Random(), so upgrades and enchantments of pool items are blueprints too.</item>
 	/// <item>Granted blueprints (CGrantsExtraBlueprint -> PostHelpers.CreateBlueprintLetter): StartBonusEffect of cards
 	/// and of appliances / garden plants (AppliesEffects), CGrantsExtraBlueprint with a fixed ID, the Christmas
-	/// conveyor / buffet statuses and the starting Booking Desk envelope (passed in as <paramref name="granted" />).</item>
+	/// conveyor / buffet statuses and the starting Booking Desk envelope (passed in as <paramref name="granted" />).
+	/// Only cards a run can actually hand out count (<paramref name="cards" />: reachable unlock packs after their
+	/// static filters such as FilterBasic.IsUnlockable, their sub-option cards, StartingUnlock and heat cards);
+	/// cards and pool appliances that add packs (AddCardPackEffect) extend that set.</item>
 	/// </list>
 	/// Not blueprints, so not in the pool: appliance parcels (dish start providers via Item.DedicatedProvider, required
 	/// process appliances, weak variants, starting items, table/sink top-ups in GrantNecessaryAppliances).
 	/// Returns appliance ID -> how it gets into the pool ("shop", "upgrade", "enchantment", "granted").
+	/// <paramref name="grantedBy" /> (optional) receives granted appliance ID -> ID of the card or appliance that
+	/// grants it (0 for the fixed letters in <paramref name="granted" />).
 	/// </summary>
-	public static Dictionary<int, string> BlueprintPool(IEnumerable<PoolSource> appliances, IEnumerable<int> granted, string currentSeason)
+	public static Dictionary<int, string> BlueprintPool(IEnumerable<PoolSource> appliances, IEnumerable<int> granted, string currentSeason, CardGraph cards = null, Dictionary<int, int> grantedBy = null)
 	{
+		Dictionary<int, CardSource> cardById = new Dictionary<int, CardSource>();
+		Dictionary<int, PackSource> packById = new Dictionary<int, PackSource>();
+		foreach (CardSource c in cards?.Cards ?? new List<CardSource>())
+		{
+			if (c != null)
+			{
+				cardById[c.Id] = c;
+			}
+		}
+		foreach (PackSource p in cards?.Packs ?? new List<PackSource>())
+		{
+			if (p != null)
+			{
+				packById[p.Id] = p;
+			}
+		}
+		HashSet<int> seenCards = new HashSet<int>();
+		HashSet<int> seenPacks = new HashSet<int>();
+		Queue<int> cardQueue = new Queue<int>();
+		Queue<int> packQueue = new Queue<int>();
+		void AddCard(int id)
+		{
+			if (cardById.ContainsKey(id) && seenCards.Add(id))
+			{
+				cardQueue.Enqueue(id);
+			}
+		}
+		void AddPack(int id)
+		{
+			if (packById.ContainsKey(id) && seenPacks.Add(id))
+			{
+				packQueue.Enqueue(id);
+			}
+		}
 		Dictionary<int, PoolSource> byId = new Dictionary<int, PoolSource>();
 		foreach (PoolSource a in appliances)
 		{
@@ -305,39 +404,85 @@ public static class CatalogRules
 		}
 		Dictionary<int, string> pool = new Dictionary<int, string>();
 		Queue<int> queue = new Queue<int>();
-		void Add(int id, string how)
+		void Add(int id, string how, int source)
 		{
 			if (id != 0 && byId.ContainsKey(id) && !pool.ContainsKey(id))
 			{
 				pool[id] = how;
 				queue.Enqueue(id);
+				if (how == "granted" && grantedBy != null)
+				{
+					grantedBy[id] = source;
+				}
 			}
 		}
 		foreach (PoolSource a in byId.Values)
 		{
 			if (InShopOptions(a, currentSeason))
 			{
-				Add(a.Id, "shop");
+				Add(a.Id, "shop", 0);
 			}
 		}
 		foreach (int id in granted ?? Enumerable.Empty<int>())
 		{
-			Add(id, "granted");
+			Add(id, "granted", 0);
 		}
-		while (queue.Count > 0)
+		foreach (int id in cards?.StartPacks ?? new List<int>())
 		{
+			AddPack(id);
+		}
+		foreach (int id in cards?.StartCards ?? new List<int>())
+		{
+			AddCard(id);
+		}
+		while (queue.Count > 0 || cardQueue.Count > 0 || packQueue.Count > 0)
+		{
+			if (packQueue.Count > 0)
+			{
+				PackSource p = packById[packQueue.Dequeue()];
+				foreach (int id in p.Cards)
+				{
+					AddCard(id);
+				}
+				foreach (int id in p.SubPacks)
+				{
+					AddPack(id);
+				}
+				continue;
+			}
+			if (cardQueue.Count > 0)
+			{
+				CardSource c = cardById[cardQueue.Dequeue()];
+				foreach (int id in c.Options)
+				{
+					AddCard(id);
+				}
+				foreach (int id in c.GrantsBlueprints)
+				{
+					Add(id, "granted", c.Id);
+				}
+				foreach (int id in c.AddsPacks)
+				{
+					AddPack(id);
+				}
+				continue;
+			}
 			PoolSource a = byId[queue.Dequeue()];
 			foreach (int id in a.Upgrades)
 			{
-				Add(id, "upgrade");
+				Add(id, "upgrade", 0);
 			}
 			foreach (int id in a.Enchantments)
 			{
-				Add(id, "enchantment");
+				Add(id, "enchantment", 0);
 			}
 			foreach (int id in a.GrantsBlueprints)
 			{
-				Add(id, "granted");
+				Add(id, "granted", a.Id);
+			}
+			foreach (int id in a.AddsPacks)
+			{
+				AddPack(id);
 			}
 		}
 		return pool;
