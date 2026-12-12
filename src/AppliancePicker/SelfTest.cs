@@ -349,10 +349,40 @@ public class SelfTest : MonoBehaviour
 			select s).ToArray()));
 		CardGraph cards = ApplianceRegistry.BuildCardGraph(GameData.Main);
 		Info("card graph: cards=" + cards.Cards.Count + " packs=" + cards.Packs.Count + " startPacks=" + string.Join(",", cards.StartPacks.Distinct().Select(SourceName).ToArray()) + " startCards=" + cards.StartCards.Distinct().Count());
+		Check("card graph: every pack's card set was read", ApplianceRegistry.CardSetFailures.Count == 0, string.Join(" ; ", ApplianceRegistry.CardSetFailures.ToArray()));
+		// Starting packs are mostly composites; follow SubPacks to the packs that hold cards.
+		Dictionary<int, PackSource> packById = cards.Packs.GroupBy((PackSource p) => p.Id).ToDictionary((IGrouping<int, PackSource> g) => g.Key, (IGrouping<int, PackSource> g) => g.First());
+		HashSet<int> reachedPacks = new HashSet<int>();
+		Queue<int> packQueue = new Queue<int>(cards.StartPacks);
+		HashSet<int> reachedCards = new HashSet<int>();
+		while (packQueue.Count > 0)
+		{
+			int id = packQueue.Dequeue();
+			if (!reachedPacks.Add(id) || !packById.TryGetValue(id, out var pack))
+			{
+				continue;
+			}
+			reachedCards.UnionWith(pack.Cards);
+			foreach (int sub in pack.SubPacks)
+			{
+				packQueue.Enqueue(sub);
+			}
+		}
+		Check("card graph: the starting packs offer cards", reachedCards.Count > 0, "packs=" + reachedPacks.Count + " cards=" + reachedCards.Count);
+		try
+		{
+			SettingPlacedInfo(pool);
+		}
+		catch (Exception ex)
+		{
+			Info("source scan failed (info only): " + ex.GetType().Name + ": " + ex.Message);
+		}
+		Info("card graph: cards per pack: " + string.Join(", ", (from p in cards.Packs where p.Cards.Count > 0 || p.SubPacks.Count > 0 select SourceName(p.Id) + "=" + p.Cards.Count + (p.SubPacks.Count > 0 ? "+" + p.SubPacks.Count + " sub" : "")).ToArray()));
 		List<string> nonUnlockableGrants = (from c in GameData.Main.Get<UnlockCard>()
 			where c != null && !c.IsUnlockable && (c.Effects ?? new List<UnlockEffect>()).Any((UnlockEffect e) => e is StartBonusEffect b && b.Appliance != null)
 			select c.name + (ApplianceRegistry.GrantedBy.ContainsValue(c.ID) ? " (counted: reachable through a pack / sub-option / heat)" : " (not counted)")).ToList();
 		Info("non-unlockable cards with a blueprint bonus: " + string.Join(", ", nonUnlockableGrants.ToArray()));
+		Info("all cards with a blueprint bonus (StartBonusEffect.Appliance): " + string.Join(", ", (from c in GameData.Main.Get<UnlockCard>() where c != null && (c.Effects ?? new List<UnlockEffect>()).Any((UnlockEffect e) => e is StartBonusEffect b && b.Appliance != null) select c.name).ToArray()));
 		Check("pool matches the registry's", pool.Count == ApplianceRegistry.Pool.Count && pool.Keys.All(ApplianceRegistry.Pool.ContainsKey), pool.Count + " vs " + ApplianceRegistry.Pool.Count);
 		List<string> outside = ApplianceRegistry.All.Where((Appliance a) => !pool.ContainsKey(a.ID)).Select(ApplianceRegistry.AssetName).ToList();
 		Check("every visible appliance is in the blueprint pool", outside.Count == 0, string.Join(", ", outside.ToArray()));
@@ -398,6 +428,156 @@ public class SelfTest : MonoBehaviour
 		List<string> parcelOnly = GameData.Main.Get<Item>().Where((Item i) => i?.DedicatedProvider != null && !pool.ContainsKey(i.DedicatedProvider.ID)).Select((Item i) => ApplianceRegistry.AssetName(i.DedicatedProvider)).Distinct().OrderBy((string n) => n).ToList();
 		Info("parcel-only ingredient providers (Item.DedicatedProvider, never a blueprint): " + string.Join(", ", parcelOnly.ToArray()));
 		Check("parcel-only providers not visible", parcelOnly.All((string n) => !ApplianceRegistry.All.Any((Appliance a) => ApplianceRegistry.AssetName(a) == n)), string.Join(", ", parcelOnly.ToArray()));
+	}
+
+	/// <summary>
+	/// Info only: appliances that restaurant settings place in the map (Decorators, e.g. AppliancePlacerDecorator) and that
+	/// are not in the blueprint pool. They exist in some runs but are never a blueprint, so the picker hides them.
+	/// </summary>
+	private void SettingPlacedInfo(Dictionary<int, string> pool)
+	{
+		List<string> placed = new List<string>();
+		foreach (RestaurantSetting setting in GameData.Main.Get<RestaurantSetting>())
+		{
+			if (setting?.Decorators == null)
+			{
+				continue;
+			}
+			HashSet<int> ids = new HashSet<int>();
+			foreach (IDecorationConfiguration config in setting.Decorators)
+			{
+				CollectAppliances(config, ids, 0);
+			}
+			foreach (int id in ids)
+			{
+				if (!pool.ContainsKey(id) && GameData.Main.TryGet<Appliance>(id, out var a) && a.Prefab != null && !a.IsNonInteractive && !a.PreventSale)
+				{
+					placed.Add(ApplianceRegistry.AssetName(a) + " <- setting " + setting.name);
+				}
+			}
+		}
+		Info("placed by restaurant settings, interactive, not a blueprint (" + placed.Count + "): " + string.Join(", ", placed.OrderBy((string s) => s).ToArray()));
+		// HQ workshop: a Fixed recipe crafts a specific appliance that the player can take into a run as a starting item.
+		List<string> crafted = new List<string>();
+		foreach (WorkshopRecipe recipe in GameData.Main.Get<WorkshopRecipe>())
+		{
+			if (recipe?.Output is KitchenData.Workshop.Fixed fixedOutput)
+			{
+				foreach (Appliance a in fixedOutput.Results ?? new List<Appliance>())
+				{
+					if (a != null)
+					{
+						crafted.Add(ApplianceRegistry.AssetName(a) + (pool.ContainsKey(a.ID) ? "" : " [NOT in pool]") + " <- " + recipe.name);
+					}
+				}
+			}
+			else if (recipe?.Output is KitchenData.Workshop.Random random)
+			{
+				// Same candidate filter as Workshop.Random.GetResult (tags of the inputs ignored): what it can craft outside the pool.
+				List<string> outside = (from a in GameData.Main.Get<Appliance>()
+					where a != null && !pool.ContainsKey(a.ID) && (!random.RefuseDecorations || !a.ShoppingTags.HasFlag(ShoppingTags.Decoration)) && !a.ShoppingTags.HasFlag(ShoppingTags.SpecialEvent) && !a.SellOnlyAsDuplicate && !a.SellOnlyAsUnique && (a.RequiresForShop == null || a.RequiresForShop.Count == 0) && (a.RequiresProcessForShop == null || a.RequiresProcessForShop.Count == 0) && (!random.OnlyPurchasable || a.IsPurchasable)
+					let reason = CatalogRules.HiddenReason(ApplianceRegistry.FactsOf(a, pool.Keys))
+					where reason == CatalogRules.NotInBlueprintPool
+					select ApplianceRegistry.AssetName(a)).OrderBy((string n) => n).ToList();
+				crafted.Add("(Random onlyPurchasable=" + random.OnlyPurchasable + " matchTags=" + random.MatchTags + " refuseDeco=" + random.RefuseDecorations + "; can give outside the pool: " + string.Join("/", outside.ToArray()) + ") <- " + recipe.name);
+			}
+			else if (recipe != null)
+			{
+				crafted.Add("(" + (recipe.Output?.GetType().Name ?? "null") + ") <- " + recipe.name);
+			}
+		}
+		Info("HQ workshop recipe outputs (" + crafted.Count + "): " + string.Join(", ", crafted.OrderBy((string s) => s).ToArray()));
+		List<string> loadout = GameData.Main.Get<Appliance>().Where((Appliance a) => a != null && !pool.ContainsKey(a.ID) && (a.Properties ?? new List<IApplianceProperty>()).Any((IApplianceProperty p) => p != null && p.GetType().Name == "CProvidesLoadoutItem")).Select(ApplianceRegistry.AssetName).ToList();
+		Info("appliances with CProvidesLoadoutItem outside the pool: " + string.Join(", ", loadout.ToArray()));
+		// Reverse references: which game data objects mention each hidden "not in blueprint pool" appliance.
+		List<string> hiddenNames;
+		ApplianceRegistry.Hidden.TryGetValue(CatalogRules.NotInBlueprintPool, out hiddenNames);
+		HashSet<int> hiddenIds = new HashSet<int>(GameData.Main.Get<Appliance>().Where((Appliance a) => a != null && !pool.ContainsKey(a.ID) && hiddenNames != null && hiddenNames.Contains(ApplianceRegistry.AssetName(a))).Select((Appliance a) => a.ID));
+		Dictionary<int, HashSet<string>> refs = new Dictionary<int, HashSet<string>>();
+		foreach (GameDataObject gdo in GameData.Main.Get<GameDataObject>())
+		{
+			if (gdo == null)
+			{
+				continue;
+			}
+			HashSet<int> found = new HashSet<int>();
+			foreach (System.Reflection.FieldInfo field in gdo.GetType().GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic))
+			{
+				try
+				{
+					CollectAppliances(field.GetValue(gdo), found, 1);
+				}
+				catch (Exception)
+				{
+				}
+			}
+			foreach (int id in found)
+			{
+				if (hiddenIds.Contains(id) && id != gdo.ID)
+				{
+					if (!refs.TryGetValue(id, out var set))
+					{
+						refs[id] = set = new HashSet<string>();
+					}
+					set.Add(gdo.GetType().Name + " " + gdo.name);
+				}
+			}
+		}
+		Info("hidden (not in pool) appliances referenced by game data: " + string.Join(" ; ", (from id in hiddenIds
+			let n = ApplianceRegistry.AssetName(GameData.Main.Get<Appliance>(id))
+			orderby n
+			select n + " <- " + (refs.TryGetValue(id, out var r) ? string.Join(", ", r.OrderBy((string x) => x).ToArray()) : "(nothing)")).ToArray()));
+	}
+
+	private static void CollectAppliances(object value, HashSet<int> ids, int depth)
+	{
+		if (value == null || depth > 4)
+		{
+			return;
+		}
+		if (value is Appliance a)
+		{
+			ids.Add(a.ID);
+			return;
+		}
+		if (value is UnityEngine.Object || value is string)
+		{
+			return;
+		}
+		try
+		{
+			if (value is System.Collections.IEnumerable list)
+			{
+				foreach (object item in list)
+				{
+					CollectAppliances(item, ids, depth + 1);
+				}
+				return;
+			}
+		}
+		catch (Exception)
+		{
+			// Some game collections do not implement enumeration (NotImplementedException); skip them.
+			return;
+		}
+		Type type = value.GetType();
+		if (type.IsPrimitive || type.IsEnum)
+		{
+			return;
+		}
+		foreach (System.Reflection.FieldInfo field in type.GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic))
+		{
+			object fieldValue;
+			try
+			{
+				fieldValue = field.GetValue(value);
+			}
+			catch (Exception)
+			{
+				continue;
+			}
+			CollectAppliances(fieldValue, ids, depth + 1);
+		}
 	}
 
 	/// <summary>Readable name of a card, pack or appliance ID (0 = a fixed blueprint letter).</summary>

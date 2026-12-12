@@ -383,6 +383,8 @@ public static class ApplianceRegistry
 	{
 		CardGraph graph = new CardGraph();
 		List<Unlock> unlocks = new List<Unlock>();
+		List<string> failures = new List<string>();
+		CardSetFailures = failures;
 		try
 		{
 			unlocks = data.Get<Unlock>().Where((Unlock u) => u != null).ToList();
@@ -432,17 +434,7 @@ public static class ApplianceRegistry
 					HashSet<int> seen = new HashSet<int>();
 					foreach (IUnlockSet set in modular.Sets ?? new List<IUnlockSet>())
 					{
-						IEnumerable<Unlock> candidates;
-						try
-						{
-							candidates = set?.GetCardSet(default(UnlockRequest)) ?? Enumerable.Empty<Unlock>();
-						}
-						catch (Exception ex)
-						{
-							Debug.LogWarning("[Dory's Appliance Picker] Card set " + set?.GetType().Name + " of pack " + pack.name + " failed: " + ex.Message);
-							continue;
-						}
-						foreach (Unlock u in candidates)
+						foreach (Unlock u in ReadCardSet(set, unlocks, pack.name, failures))
 						{
 							if (u != null && seen.Add(u.ID) && PassesStaticFilters(modular, u))
 							{
@@ -498,6 +490,42 @@ public static class ApplianceRegistry
 		return graph;
 	}
 
+	/// <summary>Card sets the last BuildCardGraph could not read ("pack: set type: error"). Empty when all were read.</summary>
+	public static List<string> CardSetFailures { get; private set; } = new List<string>();
+
+	/// <summary>
+	/// The cards of one pack set. The vanilla sets are read from their fields instead of calling GetCardSet: other mods
+	/// patch GetCardSet (e.g. Cards Manager's card filter postfix, which throws before its preferences exist), and the
+	/// pool must not depend on another mod's filters or load order. Unknown (modded) sets fall back to GetCardSet.
+	/// </summary>
+	private static IEnumerable<Unlock> ReadCardSet(IUnlockSet set, List<Unlock> unlocks, string packName, List<string> failures)
+	{
+		switch (set)
+		{
+			case null:
+				return Enumerable.Empty<Unlock>();
+			case UnlockSetFixed fixedSet:
+				return fixedSet.Unlocks ?? new List<Unlock>();
+			case UnlockSetAutomatic _:
+				return unlocks;
+			case UnlockSetGroup group:
+				return unlocks.Where((Unlock u) => u.UnlockGroup == group.Group);
+			case UnlockSetHalloween _:
+				return unlocks.Where((Unlock u) => u.UnlockGroup == UnlockGroup.Special && u.CardType == CardType.HalloweenTrick);
+		}
+		try
+		{
+			return (set.GetCardSet(default(UnlockRequest)) ?? Enumerable.Empty<Unlock>()).ToList();
+		}
+		catch (Exception ex)
+		{
+			// Unreadable modded set: count every unlockable card rather than hide what it might offer.
+			failures.Add(packName + ": " + set.GetType().Name + ": " + ex.Message);
+			Debug.LogWarning("[Dory's Appliance Picker] Card set " + set.GetType().Name + " of pack " + packName + " failed, counting every unlockable card: " + ex.Message);
+			return unlocks.Where((Unlock u) => u.IsUnlockable);
+		}
+	}
+
 	private static bool PassesStaticFilters(ModularUnlockPack pack, Unlock card)
 	{
 		foreach (IUnlockFilter filter in pack.Filter ?? new List<IUnlockFilter>())
@@ -506,7 +534,7 @@ public static class ApplianceRegistry
 			{
 				return false;
 			}
-			if (filter is FilterByType byType && byType.ShouldBlockCard(card, new HashSet<int>(), default(UnlockRequest)))
+			if (filter is FilterByType byType && byType.AllowIfOnList != (byType.Types ?? new List<CardType>()).Contains(card.CardType))
 			{
 				return false;
 			}
