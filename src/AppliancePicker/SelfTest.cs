@@ -1240,6 +1240,16 @@ public class SelfTest : MonoBehaviour
 		{
 			yield break;
 		}
+		// A run started while every HQ save slot is taken has no slot (SSelectedLocation.Valid == false): the game
+		// writes no full autosave, and restarting the day returns to the HQ ("Failed to load disc backup").
+		using (EntityQuery slot = em0.CreateEntityQuery(typeof(SSelectedLocation)))
+		{
+			if (slot.IsEmptyIgnoreFilter || !em0.GetComponentData<SSelectedLocation>(slot.GetSingletonEntity()).Valid)
+			{
+				Skip("starting loadout after restarting the day", "this run has no save slot (all HQ save slots taken), so the game cannot restart the day; free a slot to run this check");
+				yield break;
+			}
+		}
 		Dictionary<int, int> before = _expectedLoadout.ToDictionary((KeyValuePair<int, int> p) => p.Key, (KeyValuePair<int, int> p) => CountLoadoutItem(em0, p.Key));
 		int runsBefore = StartingLoadout.ProvidedRuns;
 		// The first night's autosave: wait until no save request is pending (and a little longer).
@@ -1275,6 +1285,7 @@ public class SelfTest : MonoBehaviour
 			Check("starting loadout after restarting the day: restaurant reloaded", ok: false);
 			yield break;
 		}
+		yield return CaptureWorld("world_after_restart_day");
 		Step("starting loadout after restarting the day", delegate
 		{
 			Check("restart day: loadout not handed out again", StartingLoadout.ProvidedRuns == runsBefore, (StartingLoadout.ProvidedRuns - runsBefore) + " time(s)");
@@ -1463,6 +1474,7 @@ public class SelfTest : MonoBehaviour
 					NewRunLoadoutChecks(em);
 					LoadoutPlacementChecks(em);
 				});
+				yield return CaptureWorld("world_new_run_loadout");
 				yield return RestartDayLoadoutChecks();
 				if (!InRestaurant(out em))
 				{
@@ -1563,5 +1575,118 @@ public class SelfTest : MonoBehaviour
 			int beltAfter = CountLetters(em, belt.Id);
 			Check("request channel loop-back: conveyor blueprint spawned", beltAfter > beltBefore, beltBefore + " -> " + beltAfter);
 		}
+		yield return LoadoutChannelChecks(belt);
+	}
+
+	/// <summary>
+	/// The request a client sends to edit the host's loadout (lo_add / lo_get), looped back through the channel:
+	/// the host applies it without anyone's approval and the reply carries the shared loadout.
+	/// </summary>
+	private IEnumerator LoadoutChannelChecks(PickerEntry belt)
+	{
+		if (PickerNet.IsClient)
+		{
+			yield break;
+		}
+		int countBefore = StartingLoadout.Count(belt.Id);
+		PickerResult reply = null;
+		yield return SendAndWait(new PickerRequest
+		{
+			Op = PickerRequest.OpLoadoutAdd,
+			RequestId = PickerNet.NewRequestId(),
+			PlayerId = PlayerUpdatePatch.LocalPlayerId,
+			Id = belt.Id,
+			Count = 1
+		}, delegate(PickerResult r)
+		{
+			reply = r;
+		});
+		Check("loadout over the request channel: lo_add applied by the host", StartingLoadout.Count(belt.Id) == countBefore + 1, countBefore + " -> " + StartingLoadout.Count(belt.Id));
+		Check("loadout over the request channel: reply carries the shared loadout", reply != null && reply.Ok && reply.HasLoadout && reply.Loadout == StartingLoadout.Local.Encode(), (reply == null) ? "no reply" : reply.Loadout);
+		PickerResult got = null;
+		yield return SendAndWait(new PickerRequest
+		{
+			Op = PickerRequest.OpLoadoutGet,
+			RequestId = PickerNet.NewRequestId(),
+			PlayerId = PlayerUpdatePatch.LocalPlayerId
+		}, delegate(PickerResult r)
+		{
+			got = r;
+		});
+		Check("loadout over the request channel: lo_get returns the loadout unchanged", got != null && got.HasLoadout && got.Loadout == StartingLoadout.Local.Encode() && StartingLoadout.Count(belt.Id) == countBefore + 1, (got == null) ? "no reply" : got.Loadout);
+		yield return SendAndWait(new PickerRequest
+		{
+			Op = PickerRequest.OpLoadoutAdd,
+			RequestId = PickerNet.NewRequestId(),
+			PlayerId = PlayerUpdatePatch.LocalPlayerId,
+			Id = belt.Id,
+			Count = -1
+		}, null);
+		Check("loadout over the request channel: lo_add −1 undoes it", StartingLoadout.Count(belt.Id) == countBefore, StartingLoadout.Count(belt.Id).ToString());
+	}
+
+	private IEnumerator SendAndWait(PickerRequest request, Action<PickerResult> onReply)
+	{
+		PickerResult received = null;
+		Action<PickerResult> listener = delegate(PickerResult r)
+		{
+			if (r.RequestId == request.RequestId)
+			{
+				received = r;
+			}
+		};
+		PickerChannelView.ResultReceived += listener;
+		PickerChannelView.Send(request);
+		float until = Time.realtimeSinceStartup + 10f;
+		while (received == null && Time.realtimeSinceStartup < until)
+		{
+			yield return null;
+		}
+		PickerChannelView.ResultReceived -= listener;
+		onReply?.Invoke(received);
+	}
+
+	/// <summary>Offscreen render of the game camera (the restaurant itself), for visual inspection.</summary>
+	private IEnumerator CaptureWorld(string name)
+	{
+		yield return new WaitForEndOfFrame();
+		Step("capture " + name, delegate
+		{
+			Camera camera = Camera.main;
+			if (camera == null)
+			{
+				camera = UnityEngine.Object.FindObjectsOfType<Camera>().Where((Camera c) => c.enabled && c.targetTexture == null).OrderByDescending((Camera c) => c.depth).FirstOrDefault();
+			}
+			if (camera == null)
+			{
+				Info("capture " + name + ": no camera");
+				return;
+			}
+			int width = 1920;
+			int height = 1080;
+			RenderTexture rt = new RenderTexture(width, height, 24);
+			RenderTexture old = camera.targetTexture;
+			try
+			{
+				camera.targetTexture = rt;
+				camera.Render();
+				RenderTexture.active = rt;
+				Texture2D texture = new Texture2D(width, height, TextureFormat.RGB24, mipChain: false);
+				texture.ReadPixels(new Rect(0f, 0f, width, height), 0, 0);
+				texture.Apply();
+				RenderTexture.active = null;
+				Directory.CreateDirectory(OutDir);
+				File.WriteAllBytes(Path.Combine(OutDir, name + ".png"), texture.EncodeToPNG());
+				Info("world screenshot " + name + ".png (camera " + camera.name + ")");
+				UnityEngine.Object.Destroy(texture);
+			}
+			finally
+			{
+				camera.targetTexture = old;
+				RenderTexture.active = null;
+				rt.Release();
+				UnityEngine.Object.Destroy(rt);
+			}
+		});
 	}
 }
