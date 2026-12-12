@@ -45,6 +45,17 @@ public static class Program
 		"Source - Burger Patty", "Source - Chocolate"
 	};
 
+	/// <summary>The theme unlock cards' Chinese names (PickerCategories.SeriesName reads them from the game).</summary>
+	private static readonly Dictionary<string, string> SeriesZh = new Dictionary<string, string>
+	{
+		{ "Exclusive", "独家美味" }, { "Affordable", "实惠" }, { "Charming", "魅力" }, { "Formal", "庄重" }, { "Refined", "雅致" }, { "Kitchen", "厨房" }
+	};
+
+	private static bool HasLatin(string s)
+	{
+		return (s ?? "").Any((char ch) => (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z'));
+	}
+
 	private static List<PoolSource> PoolSources(List<JsonElement> appliances, Dictionary<string, int> idOf)
 	{
 		// Hang the enchantment results off the Hob (a shop item) so they enter the pool the way they do in-game.
@@ -142,6 +153,7 @@ public static class Program
 			Check("count " + e.Key, n == e.Value, n + " (expected " + e.Value + ")");
 		}
 		Check("only known categories", categories.Keys.All(expected.ContainsKey), string.Join(",", categories.Keys));
+		Dictionary<int, string> themeOf = appliances.ToDictionary((JsonElement a) => a.GetProperty("ID").GetInt32(), (JsonElement a) => a.GetProperty("ThemeRequired").GetString());
 		foreach (bool chinese in new[] { true, false })
 		{
 			List<NameCandidate> names = all.Where((x) => CatalogRules.IsVisible(x.facts)).Select((x) => new NameCandidate
@@ -149,11 +161,13 @@ public static class Program
 				Id = x.facts.Id,
 				Display = chinese && !string.IsNullOrWhiteSpace(x.zh) ? x.zh : x.facts.EnglishName,
 				English = x.facts.EnglishName,
-				Asset = x.facts.AssetName.StartsWith("Source - ") ? x.facts.AssetName.Substring(9) : x.facts.AssetName
+				Asset = x.facts.AssetName.StartsWith("Source - ") ? x.facts.AssetName.Substring(9) : x.facts.AssetName,
+				Local = chinese ? NameDisambiguator.ChineseQualifier(x.facts.AssetName.StartsWith("Source - ") ? x.facts.AssetName.Substring(9) : x.facts.AssetName) : null,
+				Series = themeOf.TryGetValue(x.facts.Id, out var theme) && theme != "Null" ? (chinese ? (SeriesZh.TryGetValue(theme, out var zt) ? zt : theme) : theme) : null
 			}).ToList();
 			string lang = chinese ? "zh" : "en";
 			int before = names.GroupBy((NameCandidate n) => n.Display.Trim()).Count((IGrouping<string, NameCandidate> g) => g.Count() > 1);
-			Dictionary<int, string> labels = NameDisambiguator.Labels(names);
+			Dictionary<int, string> labels = NameDisambiguator.Labels(names, allowForeign: !chinese);
 			List<string> clashes = labels.Values.GroupBy((string v) => v).Where((IGrouping<string, string> g) => g.Count() > 1).Select((IGrouping<string, string> g) => g.Key).ToList();
 			Check("names unique after disambiguation (" + lang + ")", clashes.Count == 0 && labels.Count == names.Count, string.Join(", ", clashes));
 			Console.WriteLine("INFO " + lang + ": " + before + " shared names -> " + string.Join(", ", names.Where((NameCandidate n) => labels[n.Id] != n.Display.Trim()).Select((NameCandidate n) => labels[n.Id])));
@@ -161,6 +175,9 @@ public static class Program
 			{
 				int strawberry = idOf.TryGetValue("Source - Strawberry", out var s) ? s : 0;
 				int corn = idOf.TryGetValue("Source - Corn", out var c) ? c : 0;
+				// No English in a Chinese label whose name the game has in Chinese.
+				List<string> mixed = names.Where((NameCandidate n) => labels[n.Id] != n.Display.Trim() && !HasLatin(n.Display) && HasLatin(labels[n.Id])).Select((NameCandidate n) => labels[n.Id]).ToList();
+				Check("qualifiers in Chinese, no English (zh)", mixed.Count == 0, string.Join(", ", mixed));
 				Check("Strawberry crate no longer looks like Corn (zh)", labels.ContainsKey(strawberry) && labels.ContainsKey(corn) && labels[strawberry] != labels[corn], (labels.TryGetValue(strawberry, out var ls) ? ls : "?") + " / " + (labels.TryGetValue(corn, out var lc) ? lc : "?"));
 			}
 		}
@@ -507,11 +524,31 @@ public static class Program
 			new NameCandidate { Id = 4, Display = "Neon Sign", English = "Neon Sign", Asset = "Neon Sign" },
 			new NameCandidate { Id = 5, Display = "Neon Sign", English = "Neon Sign", Asset = "Neon Sign - Coffee" },
 			new NameCandidate { Id = 6, Display = "Rug", English = "Rug", Asset = "Rug" },
-			new NameCandidate { Id = 7, Display = "Rug", English = "Rug", Asset = "Rug" }
+			new NameCandidate { Id = 7, Display = "Rug", English = "Rug", Asset = "Rug" },
+			new NameCandidate { Id = 8, Display = "Ceiling Light", English = "Ceiling Light", Asset = "Affordable Roof Light", Series = "Affordable" },
+			new NameCandidate { Id = 9, Display = "Ceiling Light", English = "Ceiling Light", Asset = "Formal Roof Light", Series = "Formal" }
 		});
-		Check("disambiguate: English qualifier", dl[1] == "托盘架 (Cookie Tray)" && dl[2] == "托盘架 (Cupcake Tray)" && dl[3] == "锅", string.Join(" | ", dl.Values));
+		Check("disambiguate: English qualifier (en UI)", dl[1] == "托盘架 (Cookie Tray)" && dl[2] == "托盘架 (Cupcake Tray)" && dl[3] == "锅", string.Join(" | ", dl.Values));
 		Check("disambiguate: asset qualifier, plain when equal", dl[4] == "Neon Sign" && dl[5] == "Neon Sign (Neon Sign - Coffee)", dl[4] + " | " + dl[5]);
-		Check("disambiguate: ID as last resort", dl[6] == "Rug (#6)" && dl[7] == "Rug (#7)", dl[6] + " | " + dl[7]);
+		Check("disambiguate: number as last resort", dl[6] == "Rug (1)" && dl[7] == "Rug (2)", dl[6] + " | " + dl[7]);
+		Check("disambiguate: series before the asset name", dl[8] == "Ceiling Light (Affordable)" && dl[9] == "Ceiling Light (Formal)", dl[8] + " | " + dl[9]);
+		Dictionary<int, string> zl = NameDisambiguator.Labels(new[]
+		{
+			new NameCandidate { Id = 1, Display = "吊灯", English = "Ceiling Light", Asset = "Affordable Roof Light", Series = "实惠" },
+			new NameCandidate { Id = 2, Display = "吊灯", English = "Ceiling Light", Asset = "Formal Roof Light", Series = "庄重" },
+			new NameCandidate { Id = 3, Display = "画作", English = "Painting", Asset = "Refined Painting 2", Series = "雅致" },
+			new NameCandidate { Id = 4, Display = "画作", English = "Painting", Asset = "Refined Painting 1", Series = "雅致" },
+			new NameCandidate { Id = 5, Display = "画作", English = "Painting", Asset = "Fancy Painting", Series = "独家美味" },
+			new NameCandidate { Id = 6, Display = "托盘架", English = "Cookie Tray", Asset = "Cookie Tray", Local = NameDisambiguator.ChineseQualifier("Cookie Tray") },
+			new NameCandidate { Id = 7, Display = "托盘架", English = "Tray Stand", Asset = "Tray Stand", Local = NameDisambiguator.ChineseQualifier("Tray Stand") },
+			new NameCandidate { Id = 8, Display = "托盘架", English = "Doughnut Tray", Asset = "Doughnut  Tray", Local = NameDisambiguator.ChineseQualifier("Doughnut  Tray") },
+			new NameCandidate { Id = 9, Display = "鱼", English = "Fish", Asset = "Fish" },
+			new NameCandidate { Id = 10, Display = "鱼", English = "Fish", Asset = "Fish 2" }
+		}, allowForeign: false);
+		Check("disambiguate (zh UI): series in Chinese", zl[1] == "吊灯 (实惠)" && zl[2] == "吊灯 (庄重)", zl[1] + " | " + zl[2]);
+		Check("disambiguate (zh UI): series + number, ordered by asset", zl[4] == "画作 (雅致 1)" && zl[3] == "画作 (雅致 2)" && zl[5] == "画作 (独家美味)", zl[3] + " | " + zl[4] + " | " + zl[5]);
+		Check("disambiguate (zh UI): Chinese qualifier, plain for the namesake", zl[6] == "托盘架 (曲奇)" && zl[7] == "托盘架" && zl[8] == "托盘架 (甜甜圈)", zl[6] + " | " + zl[7] + " | " + zl[8]);
+		Check("disambiguate (zh UI): never English, a number instead", zl[9] == "鱼 (1)" && zl[10] == "鱼 (2)", zl[9] + " | " + zl[10]);
 		string tmp = RichText.Compose(rows, textMeshPro: true, chinese: false);
 		PoolTests();
 		LoadoutTests();

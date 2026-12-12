@@ -145,8 +145,9 @@ public static class ApplianceRegistry
 	}
 
 	/// <summary>
-	/// Card name in the current language. Where the game gives several visible items the same name, a qualifier
-	/// (English or asset name) is added so they can be told apart; see NameDisambiguator.
+	/// Card name in the current language. Where the game gives several visible items the same name, a qualifier in
+	/// the same language (what it is for, its decoration series, a number; English / asset name only in English) is
+	/// added so they can be told apart; see NameDisambiguator.
 	/// </summary>
 	public static string GetDisplayName(PickerEntry entry)
 	{
@@ -158,8 +159,10 @@ public static class ApplianceRegistry
 				Id = e.Id,
 				Display = GetBaseDisplayName(e),
 				English = (e.Decor != null) ? DecorNames.Display(AssetName(e.Decor), e.IsFloor, chinese: false) : GetEnglishName(e.Appliance),
-				Asset = (e.Decor != null) ? AssetName(e.Decor) : GetName(e.Appliance)
-			}));
+				Asset = (e.Decor != null) ? AssetName(e.Decor) : GetName(e.Appliance),
+				Local = (L10n.IsChinese && e.Decor == null) ? NameDisambiguator.ChineseQualifier(GetName(e.Appliance)) : null,
+				Series = SeriesQualifier(e)
+			}), allowForeign: locale == Locale.English);
 			_labelsLocale = locale;
 		}
 		if (_labels.TryGetValue(entry.Id, out var label))
@@ -167,6 +170,17 @@ public static class ApplianceRegistry
 			return label;
 		}
 		return GetBaseDisplayName(entry);
+	}
+
+	/// <summary>The decoration series an appliance belongs to, in the current language (e.g. "实惠"), or null.</summary>
+	private static string SeriesQualifier(PickerEntry entry)
+	{
+		string series = entry.Series;
+		if (series == null && entry.Appliance != null && entry.Appliance.ThemeRequired != DecorationType.Null)
+		{
+			series = entry.Appliance.ThemeRequired.ToString();
+		}
+		return (series == null) ? null : PickerCategories.SeriesName(series);
 	}
 
 	/// <summary>The game's own name in the current language, without the qualifier for duplicate names.</summary>

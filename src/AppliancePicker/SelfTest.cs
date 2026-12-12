@@ -962,6 +962,16 @@ public class SelfTest : MonoBehaviour
 			Info("qualified names " + tag + ": " + string.Join(", ", (from e in ApplianceRegistry.Entries
 				where ApplianceRegistry.GetDisplayName(e) != ApplianceRegistry.GetBaseDisplayName(e)
 				select ApplianceRegistry.GetDisplayName(e)).ToArray()));
+			if (L10n.IsChinese)
+			{
+				// A qualifier in Chinese (series, what it is for, a number): no English where the game has a Chinese name.
+				List<string> mixed = (from e in ApplianceRegistry.Entries
+					let label = ApplianceRegistry.GetDisplayName(e)
+					let baseName = ApplianceRegistry.GetBaseDisplayName(e)
+					where label != baseName && !baseName.Any(IsLatin) && label.Any(IsLatin)
+					select label).ToList();
+				Check("qualified names in Chinese, no English (zh)", mixed.Count == 0, string.Join(", ", mixed.ToArray()));
+			}
 			Check("pause menu follows the language (" + tag + ")", NativeMenu.TrackedTexts > 0 && NativeMenu.UntrackedTexts == 0 && NativeMenu.StaleTexts() == 0, "tracked=" + NativeMenu.TrackedTexts + " untracked=" + NativeMenu.UntrackedTexts + " stale=" + NativeMenu.StaleTexts());
 			_gui.TestSelect("All");
 		});
@@ -1852,6 +1862,11 @@ public class SelfTest : MonoBehaviour
 		{
 			yield return null;
 		}
+	}
+
+	private static bool IsLatin(char ch)
+	{
+		return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
 	}
 
 	/// <summary>Screen rectangle of an overlay-canvas element (pixels, origin bottom-left).</summary>
