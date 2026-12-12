@@ -292,37 +292,92 @@ public static class Program
 			&& ChannelCodec.TryDecodeResult(ChannelCodec.Encode(new PickerResult { RequestId = "x" }), out var plain) && !plain.HasLoadout);
 	}
 
-	private static void TilePickerTests()
+	private static void PlacementTests()
 	{
-		(int x, int z) Key((int x, int z) t) => t;
-		List<(int, int)> Take(TilePicker<(int x, int z)> picker, int n)
-		{
-			List<(int, int)> got = new List<(int, int)>();
-			for (int i = 0; i < n && picker.TryNext(out var t); i++)
+		string Show(IEnumerable<((int x, int z) tile, Placement kind)> spots) => string.Join(" ", spots.Select((s) => s.tile.x + "," + s.tile.z + ":" + s.kind.ToString()[0]));
+		// Post row in front of a door at x=5 (lane x=5,6 already left out by the game), sorted nearest first.
+		List<(int x, int z)> post = new List<(int x, int z)> { (0, -2), (1, -2), (2, -2), (3, -2), (4, -2), (7, -2), (8, -2), (4, -2) };
+		List<(int x, int z)> byDoor = PlacementPlanner.ByDistance(post, 5f, -1f);
+		Check("placement: post tiles nearest to the door first, duplicates dropped", string.Join(" ", byDoor) == "(4, -2) (3, -2) (7, -2) (2, -2) (8, -2) (1, -2) (0, -2)", string.Join(" ", byDoor));
+		HashSet<(int x, int z)> occupied = new HashSet<(int x, int z)> { (7, -2), (5, 1) };
+		List<(int x, int z)> inside = new List<(int x, int z)> { (5, 1), (5, 2), (4, 1), (4, -2) };
+		int insideBuilt = 0;
+		int outsideBuilt = 0;
+		PlacementPlanner planner = new PlacementPlanner((t) => !occupied.Contains(t))
+			.Add(Placement.Door, () => byDoor)
+			.Add(Placement.Inside, delegate
 			{
-				got.Add(t);
-			}
-			return got;
-		}
-		List<(int x, int z)> post = new List<(int x, int z)> { (0, 0), (1, 0), (1, 0), (2, 0), (3, 0) };
-		HashSet<(int x, int z)> occupied = new HashSet<(int x, int z)> { (1, 0) };
-		List<(int x, int z)> inside = new List<(int x, int z)> { (0, 0), (5, 5), (6, 5), (7, 5) };
-		bool insideAsked = false;
-		TilePicker<(int x, int z)> a = new TilePicker<(int x, int z)>(post, delegate
+				insideBuilt++;
+				return inside;
+			})
+			.Add(Placement.Outside, delegate
+			{
+				outsideBuilt++;
+				return PlacementPlanner.Around((5, -3), 1);
+			});
+		planner.Reserve((3, -2));
+		List<((int x, int z) tile, Placement kind)> first = planner.Take(3);
+		Check("placement: door tiles first, occupied and reserved skipped, inside not built yet", Show(first) == "4,-2:D 2,-2:D 8,-2:D" && insideBuilt == 0 && planner.StagesOpened == 1, Show(first));
+		List<((int x, int z) tile, Placement kind)> more = planner.Take(4);
+		Check("placement: door full -> inside, never a tile twice or an occupied one", Show(more) == "1,-2:D 0,-2:D 5,2:I 4,1:I" && insideBuilt == 1, Show(more));
+		List<((int x, int z) tile, Placement kind)> overflow = planner.Take(3);
+		Check("placement: everything full -> nearest outside tiles", Show(overflow) == "5,-3:O 5,-4:O 4,-3:O" && outsideBuilt == 1, Show(overflow));
+		List<((int x, int z) tile, Placement kind)> all = first.Concat(more).Concat(overflow).ToList();
+		Check("placement: 10 spawns on 10 distinct free tiles", all.Select((s) => s.tile).Distinct().Count() == 10 && !all.Any((s) => occupied.Contains(s.tile) || s.tile == (3, -2)));
+		List<((int x, int z) tile, Placement kind)> rest = planner.Take(100);
+		Check("placement: stops when nothing is left (no stacking)", rest.Count == 5 && !planner.TryNext(out _, out _), rest.Count.ToString());
+		PlacementPlanner hq = new PlacementPlanner((t) => t != (0, 0)).Add(Placement.Player, () => PlacementPlanner.Around((0, 0), 1));
+		List<((int x, int z) tile, Placement kind)> nearPlayer = hq.Take(3);
+		Check("placement: no door -> around the player, occupied player tile skipped", Show(nearPlayer) == "0,-1:P -1,0:P 1,0:P", Show(nearPlayer));
+		Check("placement: Around(r) covers the square, origin first", PlacementPlanner.Around((2, 3), 2).Count == 25 && PlacementPlanner.Around((2, 3), 2)[0] == (2, 3));
+		PlacementPlanner broken = new PlacementPlanner(null).Add(Placement.Door, () => throw new InvalidOperationException("boom")).Add(Placement.Inside, () => null).Add(Placement.Outside, () => new[] { (9, 9) });
+		Check("placement: a failing or empty stage is skipped", broken.TryNext(out var t9, out var k9) && t9 == (9, 9) && k9 == Placement.Outside);
+		Check("placement: Key rounds like Mathf.RoundToInt", PlacementPlanner.Key(2.4f, -1.6f) == (2, -2) && PlacementPlanner.Key(-0.2f, 0.2f) == (0, 0));
+		List<(Placement kind, int count)> summary = PlacementPlanner.Summarise(new[] { Placement.Door, Placement.Door, Placement.Inside, Placement.Door });
+		Check("placement: one toast per kind (×N)", summary.Count == 2 && summary[0] == (Placement.Door, 3) && summary[1] == (Placement.Inside, 1), string.Join(" ", summary));
+		Check("toast: full opacity at once (no fade-in)", ToastTiming.Alpha(0f) == 1f && ToastTiming.Alpha(0.01f) == 1f && ToastTiming.Alpha(ToastTiming.Lifetime - ToastTiming.Fade) == 1f);
+		float mid = ToastTiming.Alpha(ToastTiming.Lifetime - ToastTiming.Fade / 2f);
+		Check("toast: fades out at the end, gone after 3 s", mid > 0.4f && mid < 0.6f && ToastTiming.Alpha(3f) == 0f && ToastTiming.Expired(3f) && !ToastTiming.Expired(2.99f) && ToastTiming.Lifetime == 3f, mid.ToString());
+		float y = -88f;
+		for (int i = 0; i < 60; i++)
 		{
-			insideAsked = true;
-			return inside;
-		}, (t) => !occupied.Contains(t), Key, reserveFirst: false);
-		List<(int, int)> firstThree = Take(a, 3);
-		Check("tiles: post tiles first, occupied and duplicates skipped", string.Join(" ", firstThree) == "(0, 0) (2, 0) (3, 0)" && !insideAsked, string.Join(" ", firstThree));
-		List<(int, int)> rest = Take(a, 10);
-		Check("tiles: then inside tiles, never a tile twice", string.Join(" ", rest) == "(5, 5) (6, 5) (7, 5)" && insideAsked && a.UsedInside, string.Join(" ", rest));
-		Check("tiles: nothing stacked when everything is taken", !a.TryNext(out _));
-		TilePicker<(int x, int z)> b = new TilePicker<(int x, int z)>(post, () => null, (t) => !occupied.Contains(t), Key, reserveFirst: true);
-		List<(int, int)> reserved = Take(b, 10);
-		Check("tiles: first free post tile kept for the booking desk", string.Join(" ", reserved) == "(2, 0) (3, 0)", string.Join(" ", reserved));
-		TilePicker<(int x, int z)> c = new TilePicker<(int x, int z)>(null, null, (t) => true, Key, reserveFirst: false);
-		Check("tiles: no tiles at all", !c.TryNext(out _));
+			y = ToastTiming.Approach(y, -44f, 1f / 60f);
+		}
+		Check("toast: slides (scrolls) into its slot within a second", y == -44f && ToastTiming.Approach(-88f, -44f, 1f / 60f) > -88f && ToastTiming.Approach(-88f, -44f, 1f / 60f) < -44f, y.ToString());
+		// Floor graph: a 5x3 room, entrance at (2,0) on the front wall, a wall between x=3 and x=4 except in row z=2.
+		HashSet<(int x, int z)> room = new HashSet<(int x, int z)>();
+		for (int x = 0; x < 5; x++)
+		{
+			for (int z = 0; z < 3; z++)
+			{
+				room.Add((x, z));
+			}
+		}
+		HashSet<(int x, int z)> blocked = new HashSet<(int x, int z)>();
+		bool Passable((int x, int z) t) => room.Contains(t) && !blocked.Contains(t);
+		bool CanStep((int x, int z) from, (int x, int z) to) => !((from.x == 3 && to.x == 4 || from.x == 4 && to.x == 3) && from.z != 2);
+		Check("floor: reachable from the entrance", FloorGraph.Reachable((2, 0), Passable, CanStep).Count == 15);
+		Check("floor: entrance itself never taken", !FloorGraph.CanTake((2, 0), (2, 0), Passable, CanStep));
+		Check("floor: an open tile can be taken", FloorGraph.CanTake((2, 0), (0, 0), Passable, CanStep));
+		Check("floor: the only way into the side room is kept free", !FloorGraph.CanTake((2, 0), (4, 2), Passable, CanStep) && !FloorGraph.CanTake((2, 0), (3, 2), Passable, CanStep));
+		blocked.Add((1, 0));
+		blocked.Add((3, 0));
+		Check("floor: never wall off the entrance", !FloorGraph.CanTake((2, 0), (2, 1), Passable, CanStep));
+		blocked.Clear();
+		blocked.Add((0, 1));
+		Check("floor: never cut off a corner tile", !FloorGraph.CanTake((2, 0), (1, 0), Passable, CanStep) && FloorGraph.CanTake((2, 0), (1, 1), Passable, CanStep));
+		Check("floor: unreachable tiles are not used", !FloorGraph.CanTake((2, 0), (9, 9), Passable, CanStep));
+		// The planner with the graph: a full room never ends up walled off.
+		PlacementPlanner roomPlanner = null;
+		bool RoomPassable((int x, int z) t) => room.Contains(t) && (roomPlanner == null || !roomPlanner.IsTaken(t));
+		roomPlanner = new PlacementPlanner((t) => FloorGraph.CanTake((2, 0), t, RoomPassable, CanStep)).Add(Placement.Inside, () => PlacementPlanner.ByDistance(room, 2f, 0f));
+		List<((int x, int z) tile, Placement kind)> filled = roomPlanner.Take(20);
+		HashSet<(int x, int z)> left = new HashSet<(int x, int z)>(room.Where((t) => !roomPlanner.IsTaken(t)));
+		Check("floor: filling a room leaves every free tile reachable", filled.Count >= 8 && FloorGraph.Reachable((2, 0), RoomPassable, CanStep).SetEquals(left), filled.Count + " placed, " + left.Count + " free");
+		PickerResult notice = new PickerResult { HasNotice = true, NoticeId = -12345, NoticeCount = 4, NoticePlace = (int)Placement.Inside, NoticeSeq = 7, Ok = true };
+		Check("codec: spawn notice round trip", ChannelCodec.TryDecodeResult(ChannelCodec.Encode(notice), out var n) && n.HasNotice && n.NoticeId == -12345 && n.NoticeCount == 4 && n.NoticePlace == 1 && n.NoticeSeq == 7 && !n.HasLoadout);
+		Check("codec: plain result has no notice", ChannelCodec.TryDecodeResult(ChannelCodec.Encode(new PickerResult { RequestId = "x" }), out var plainResult) && !plainResult.HasNotice);
+		Check("codec: spawn count travels", ChannelCodec.TryDecodeRequest(ChannelCodec.Encode(new PickerRequest { Op = PickerRequest.OpSpawn, Count = 12 }), out var countRequest) && countRequest.Count == 12);
 	}
 
 	private static void PoolTests()
@@ -433,7 +488,7 @@ public static class Program
 		string tmp = RichText.Compose(rows, textMeshPro: true, chinese: false);
 		PoolTests();
 		LoadoutTests();
-		TilePickerTests();
+		PlacementTests();
 
 		Check("compose (TMP keeps sprites)", tmp.Contains("<sprite name=\"cook\">"));
 	}

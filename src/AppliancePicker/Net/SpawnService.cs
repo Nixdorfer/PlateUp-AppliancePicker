@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using AppliancePicker.Logic;
 using Kitchen;
 using KitchenData;
-using KitchenLib.Utils;
 using Unity.Entities;
 using UnityEngine;
 
@@ -11,7 +11,8 @@ namespace AppliancePicker.Net;
 
 /// <summary>
 /// One entry point for spawning, used by the F6 window, the pause menu and the self-test.
-/// Host and single player spawn directly, exactly like the original mod; a client sends a request to the host.
+/// Host and single player spawn directly, one item per free tile at the front door (then inside, see SpawnPlacer),
+/// with a toast for every player; a client sends a request to the host.
 /// </summary>
 public static class SpawnService
 {
@@ -41,10 +42,30 @@ public static class SpawnService
 	/// <summary>A host answer to one of this player's requests: (ok, message for the status line).</summary>
 	public static event Action<bool, string> RequestFinished;
 
-	/// <summary>Spawns a blueprint (appliance) or a wallpaper / floor roll (decor) at the local player.</summary>
+	/// <summary>Where the last host-side spawn put its items (self-test).</summary>
+	internal static List<SpawnPlacer.Spot> LastSpots { get; private set; } = new List<SpawnPlacer.Spot>();
+
+	/// <summary>Entities the last host-side spawn created (self-test cleanup).</summary>
+	internal static List<Entity> LastEntities { get; private set; } = new List<Entity>();
+
+	private static readonly Queue<PickerResult> _notices = new Queue<PickerResult>();
+
+	private static int _noticeSeq;
+
+	/// <summary>
+	/// Spawns a blueprint (appliance) or a wallpaper / floor roll (decor). The host places it at the front door
+	/// (see <see cref="SpawnPlacer" />); a client sends a request to the host.
+	/// </summary>
 	public static Outcome Spawn(PickerEntry entry, bool originalPrice, out string error)
 	{
+		return Spawn(entry, originalPrice, 1, out error);
+	}
+
+	/// <summary><paramref name="count" /> copies at once, each on its own tile (one toast per kind of place).</summary>
+	public static Outcome Spawn(PickerEntry entry, bool originalPrice, int count, out string error)
+	{
 		error = "";
+		count = Mathf.Clamp(count, 1, 100);
 		if (PickerNet.IsClient)
 		{
 			EnsureSubscribed();
@@ -57,7 +78,8 @@ public static class SpawnService
 				Paid = originalPrice,
 				X = PlayerUpdatePatch.LocalPlayerPosition.x,
 				Y = PlayerUpdatePatch.LocalPlayerPosition.y,
-				Z = PlayerUpdatePatch.LocalPlayerPosition.z
+				Z = PlayerUpdatePatch.LocalPlayerPosition.z,
+				Count = count
 			};
 			if (!PickerChannelView.Send(request))
 			{
@@ -75,16 +97,12 @@ public static class SpawnService
 		}
 		try
 		{
-			if (entry.Appliance != null)
+			World world = World.DefaultGameObjectInjectionWorld;
+			if (world == null || !world.IsCreated)
 			{
-				float priceModifier = originalPrice ? 1f : 0f;
-				int forcePrice = originalPrice ? entry.Appliance.PurchaseCost : 0;
-				SpawnUtils.SpawnApplianceBlueprintAtPosition(entry.Appliance.ID, PlayerUpdatePatch.LocalPlayerPosition, priceModifier, forcePrice);
+				throw new InvalidOperationException("no game world");
 			}
-			else
-			{
-				SpawnDecor(EntityUtils.GetEntityManager(), entry.Decor, PlayerUpdatePatch.LocalPlayerPosition);
-			}
+			ExecuteSpawn(world, entry.Id, PlayerUpdatePatch.LocalPlayerPosition, originalPrice, count);
 			return Outcome.Spawned;
 		}
 		catch (Exception ex)
@@ -122,8 +140,13 @@ public static class SpawnService
 		return Outcome.Requested;
 	}
 
-	/// <summary>Host side of a spawn request: a blueprint letter or a decor roll at <paramref name="position" />.</summary>
-	public static string ExecuteSpawn(EntityManager em, int id, Vector3 position, bool paid)
+	/// <summary>
+	/// Host side of every spawn (own F6 / pause menu, other players' requests): <paramref name="count" /> blueprint
+	/// letters or decor rolls, one per free tile at the front door (then inside, see <see cref="SpawnPlacer" />), a
+	/// toast here and a notice for every other player. <paramref name="near" /> is the requesting player's position,
+	/// used only where there is no restaurant door (HQ).
+	/// </summary>
+	public static string ExecuteSpawn(World world, int id, Vector3 near, bool paid, int count = 1)
 	{
 		if (!ApplianceRegistry.IsReady)
 		{
@@ -134,15 +157,113 @@ public static class SpawnService
 		{
 			throw new InvalidOperationException("not spawnable: " + id);
 		}
-		if (entry.Appliance != null)
+		count = Mathf.Clamp(count, 1, 100);
+		EntityManager em = world.EntityManager;
+		List<SpawnPlacer.Spot> spots = Place(world, count, near);
+		List<Entity> created = new List<Entity>(spots.Count);
+		foreach (SpawnPlacer.Spot spot in spots)
 		{
-			PostHelpers.CreateBlueprintLetter(em, position, entry.Appliance.ID, paid ? 1f : 0f, paid ? entry.Appliance.PurchaseCost : 0);
+			if (entry.Appliance != null)
+			{
+				created.Add(PostHelpers.CreateBlueprintLetter(em, spot.Position, entry.Appliance.ID, paid ? 1f : 0f, paid ? entry.Appliance.PurchaseCost : 0));
+			}
+			else
+			{
+				created.Add(SpawnDecor(em, entry.Decor, spot.Position));
+			}
+		}
+		LastSpots = spots;
+		LastEntities = created;
+		Announce(id, spots.Select((SpawnPlacer.Spot s) => s.Kind));
+		return id + ":" + string.Join(",", PlacementPlanner.Summarise(spots.Select((SpawnPlacer.Spot s) => s.Kind)).Select(((Placement kind, int count) p) => p.kind.ToString().ToLowerInvariant() + "x" + p.count).ToArray());
+	}
+
+	/// <summary>Free tiles from the host's placer; without one (should not happen) the old behaviour: the player's tile.</summary>
+	internal static List<SpawnPlacer.Spot> Place(World world, int count, Vector3 near, bool keepBookingDeskTile = false)
+	{
+		SpawnPlacer placer = SpawnPlacer.For(world);
+		if (placer != null)
+		{
+			try
+			{
+				return placer.Plan(count, near, keepBookingDeskTile);
+			}
+			catch (Exception ex)
+			{
+				Debug.LogWarning("[Dory's Appliance Picker] No free tile found (" + ex.Message + "), spawning at the player");
+			}
+		}
+		List<SpawnPlacer.Spot> spots = new List<SpawnPlacer.Spot>();
+		for (int i = 0; i < count; i++)
+		{
+			spots.Add(new SpawnPlacer.Spot
+			{
+				Position = near,
+				Kind = Placement.Player
+			});
+		}
+		return spots;
+	}
+
+	/// <summary>
+	/// Host: a toast for the local player and a notice for everyone else (sent by the request handler), one per kind
+	/// of place (e.g. "Hob ×8 (at the door)" and "Hob ×4 (inside)").
+	/// </summary>
+	internal static void Announce(int id, IEnumerable<Placement> kinds, float delay = 0f)
+	{
+		foreach ((Placement kind, int count) in PlacementPlanner.Summarise(kinds))
+		{
+			ShowToast(id, count, kind, delay);
+			if (_notices.Count < 64)
+			{
+				_notices.Enqueue(new PickerResult
+				{
+					RequestId = "",
+					Ok = true,
+					HasNotice = true,
+					NoticeId = id,
+					NoticeCount = count,
+					NoticePlace = (int)kind,
+					NoticeSeq = ++_noticeSeq
+				});
+			}
+		}
+	}
+
+	/// <summary>Host: the next spawn notice to broadcast, if any.</summary>
+	internal static bool TakeNotice(out PickerResult notice)
+	{
+		if (_notices.Count > 0)
+		{
+			notice = _notices.Dequeue();
+			return true;
+		}
+		notice = null;
+		return false;
+	}
+
+	/// <summary>Shows the toast for a spawn in this player's language.</summary>
+	internal static void ShowToast(int id, int count, Placement kind, float delay = 0f)
+	{
+		if (!ApplianceRegistry.IsReady)
+		{
+			ApplianceRegistry.Build();
+		}
+		PickerEntry entry = ApplianceRegistry.GetEntry(id);
+		string name;
+		bool isDecor;
+		if (entry != null)
+		{
+			name = ApplianceRegistry.GetDisplayName(entry);
+			isDecor = entry.IsDecor;
 		}
 		else
 		{
-			SpawnDecor(em, entry.Decor, position);
+			Appliance appliance = ApplianceRegistry.GetAnyByID(id);
+			isDecor = appliance == null;
+			name = (appliance != null) ? ApplianceRegistry.GetDisplayName(appliance) : ("#" + id);
 		}
-		return id.ToString();
+		SpawnToast.Show(SpawnToast.Compose(name, isDecor, count, kind), delay);
 	}
 
 	/// <summary>Same components as the shop's wallpaper / floor delivery (HandleNewShop.AddDecorationItem), but kept after the day starts.</summary>

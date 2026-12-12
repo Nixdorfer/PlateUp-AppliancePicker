@@ -120,6 +120,10 @@
       <HintPath>..\lib\UnityEngine.ImageConversionModule.dll</HintPath>
       <Private>False</Private>
     </Reference>
+    <Reference Include="Kitchen.Layouts">
+      <HintPath>..\lib\Kitchen.Layouts.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
     <Reference Include="Kitchen.Persistence">
       <HintPath>..\lib\Kitchen.Persistence.dll</HintPath>
       <Private>False</Private>

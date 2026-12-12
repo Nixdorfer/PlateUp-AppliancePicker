@@ -74,6 +74,20 @@ public sealed class PickerResult
 	public bool HasLoadout;
 
 	public string Loadout = "";
+
+	/// <summary>A spawn notice is attached (host broadcast after every spawn, so every player shows the toast).</summary>
+	public bool HasNotice;
+
+	/// <summary>Appliance ID or Decor ID that was spawned.</summary>
+	public int NoticeId;
+
+	public int NoticeCount;
+
+	/// <summary>(int)<see cref="Placement" />.</summary>
+	public int NoticePlace;
+
+	/// <summary>Host-side sequence number: a replayed or repeated notice is shown only once.</summary>
+	public int NoticeSeq;
 }
 
 /// <summary>
@@ -117,6 +131,13 @@ public static class ChannelCodec
 		{
 			map["lo"] = r.Loadout ?? "";
 		}
+		if (r.HasNotice)
+		{
+			map["nid"] = I(r.NoticeId);
+			map["nn"] = I(r.NoticeCount);
+			map["np"] = I(r.NoticePlace);
+			map["ns"] = I(r.NoticeSeq);
+		}
 		return Join(map);
 	}
 
@@ -158,7 +179,12 @@ public static class ChannelCodec
 			Ok = Get(map, "ok") == "1",
 			Message = Get(map, "msg"),
 			HasLoadout = map.ContainsKey("lo"),
-			Loadout = Get(map, "lo")
+			Loadout = Get(map, "lo"),
+			HasNotice = map.ContainsKey("nid"),
+			NoticeId = ToInt(Get(map, "nid")),
+			NoticeCount = ToInt(Get(map, "nn")),
+			NoticePlace = ToInt(Get(map, "np")),
+			NoticeSeq = ToInt(Get(map, "ns"))
 		};
 		return true;
 	}

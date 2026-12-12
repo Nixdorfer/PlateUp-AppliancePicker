@@ -28,6 +28,9 @@ public struct SStartingLoadoutProvided : IComponentData, IModComponent
 [UpdateAfter(typeof(CreateStartingItems))]
 public class ProvideStartingLoadout : GenericSystemBase, IModSystem
 {
+	/// <summary>Seconds before the loadout toasts appear: the new restaurant is still fading in on its first frame.</summary>
+	private const float ToastDelay = 2.5f;
+
 	private EntityQuery _provided;
 
 	protected override void Initialise()
@@ -63,39 +66,33 @@ public class ProvideStartingLoadout : GenericSystemBase, IModSystem
 			StartingLoadout.NoteProvided(provided);
 			return;
 		}
-		Func<Vector3, bool> isFree = (Vector3 v) => base.TileManager.GetOccupant(v) == default(Entity) && !base.TileManager.GetTile(v).HasFeature;
-		// The booking desk letter (ProvideStartingEnvelopes, next frame) takes the first free post tile: keep it.
-		bool reserveFirst = HasSingleton<SPlayerLevel>() && GetSingleton<SPlayerLevel>().Level >= 1;
-		TilePicker<Vector3> tiles = new TilePicker<Vector3>(GetPostTiles(), () => GetPostTiles(force_inside: true), isFree, (Vector3 v) => (Mathf.RoundToInt(v.x), Mathf.RoundToInt(v.z)), reserveFirst);
-		int dropped = 0;
+		// One tile per item, at the front door first, then inside (SpawnPlacer). The booking desk letter
+		// (ProvideStartingEnvelopes, next frame) takes the first free post tile: keep it.
+		bool keepBookingDeskTile = HasSingleton<SPlayerLevel>() && GetSingleton<SPlayerLevel>().Level >= 1;
+		List<SpawnPlacer.Spot> spots = SpawnService.Place(base.World, items.Sum((KeyValuePair<int, int> p) => p.Value), Vector3.zero, keepBookingDeskTile);
+		int next = 0;
 		foreach (KeyValuePair<int, int> item in items)
 		{
-			int spawned = 0;
-			for (int i = 0; i < item.Value; i++)
+			List<Placement> kinds = new List<Placement>();
+			for (int i = 0; i < item.Value && next < spots.Count; i++)
 			{
-				if (!tiles.TryNext(out var tile))
-				{
-					dropped += item.Value - i;
-					break;
-				}
-				if (!SpawnFree(item.Key, tile))
+				SpawnPlacer.Spot spot = spots[next++];
+				if (!SpawnFree(item.Key, spot.Position))
 				{
 					break;
 				}
-				spawned++;
+				kinds.Add(spot.Kind);
 			}
-			if (spawned > 0)
+			if (kinds.Count > 0)
 			{
-				provided[item.Key] = spawned;
+				provided[item.Key] = kinds.Count;
+				// One toast per blueprint (×N), shown once the new restaurant has faded in.
+				SpawnService.Announce(item.Key, kinds, ToastDelay);
 			}
-			else if (dropped == 0)
+			else
 			{
 				Debug.LogWarning("[Dory's Appliance Picker] Starting loadout: unknown blueprint " + item.Key + " skipped");
 			}
-		}
-		if (dropped > 0)
-		{
-			Debug.LogWarning("[Dory's Appliance Picker] Starting loadout: no free tile left, " + dropped + " blueprint(s) not placed");
 		}
 		StartingLoadout.NoteProvided(provided);
 		Debug.Log("[Dory's Appliance Picker] Starting loadout: " + provided.Values.Sum() + " free blueprints (" + string.Join(", ", provided.Select((KeyValuePair<int, int> p) => p.Key + "x" + p.Value).ToArray()) + ")");
