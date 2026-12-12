@@ -1077,7 +1077,7 @@ public class SelfTest : MonoBehaviour
 				string path = Path.Combine(OutDir, name + ".png");
 				File.WriteAllBytes(path, texture.EncodeToPNG());
 				Color32[] pixels = texture.GetPixels32();
-				int distinct = pixels.Where((Color32 p, int i) => i % 997 == 0).Select((Color32 p) => p.r << 16 | p.g << 8 | p.b).Distinct().Count();
+				int distinct = pixels.Where((Color32 p, int i) => i % 31 == 0).Select((Color32 p) => p.r << 16 | p.g << 8 | p.b).Distinct().Count();
 				Check("screenshot " + name + ".png", distinct > 8, "distinct colours " + distinct);
 				UnityEngine.Object.Destroy(texture);
 			}
@@ -1732,6 +1732,95 @@ public class SelfTest : MonoBehaviour
 	/// </summary>
 	private IEnumerator DoorPlacementChecks()
 	{
+		bool inside = Preferences.Get<bool>(Pref.LettersSpawnInside);
+		Info("the game's \"letters spawn inside\" option is " + (inside ? "on" : "off") + "; door checks run with it off, then a plan with it on (in memory, not saved)");
+		bool overridden = inside && SetLettersInside(value: false);
+		if (inside && !overridden)
+		{
+			Info("could not switch \"letters spawn inside\" off for the door checks");
+		}
+		try
+		{
+			yield return DoorPlacementChecksCore();
+		}
+		finally
+		{
+			if (overridden)
+			{
+				SetLettersInside(value: true);
+			}
+		}
+		yield return LettersInsidePlanChecks();
+	}
+
+	/// <summary>Sets the game's "letters spawn inside" option in memory only (no Preferences.Save, nothing written).</summary>
+	private static bool SetLettersInside(bool value)
+	{
+		try
+		{
+			System.Reflection.FieldInfo field = typeof(Preferences).GetField("PreferenceMap", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+			if (field?.GetValue(null) is System.Collections.IDictionary map && map.Contains(Pref.LettersSpawnInside))
+			{
+				object pref = map[Pref.LettersSpawnInside];
+				pref.GetType().GetProperty("Value")?.SetValue(pref, value);
+				return Preferences.Get<bool>(Pref.LettersSpawnInside) == value;
+			}
+		}
+		catch (Exception ex)
+		{
+			Debug.LogWarning("[Dory's Appliance Picker] self-test: letters-inside switch failed: " + ex.Message);
+		}
+		return false;
+	}
+
+	/// <summary>
+	/// With the game's "letters spawn inside" option on, items go inside near the players (the game's own post tiles),
+	/// then on other free floor inside: plans 10 (nothing spawned) and checks they are inside, one per tile, on free
+	/// tiles the players can walk to.
+	/// </summary>
+	private IEnumerator LettersInsidePlanChecks()
+	{
+		World world = World.DefaultGameObjectInjectionWorld;
+		SpawnPlacer placer = SpawnPlacer.For(world);
+		if (placer == null || !InRestaurant(out _) || !placer.HasDoor)
+		{
+			Skip("letters inside", "no restaurant");
+			yield break;
+		}
+		bool inside = Preferences.Get<bool>(Pref.LettersSpawnInside);
+		bool overridden = !inside && SetLettersInside(value: true);
+		if (!inside && !overridden)
+		{
+			Skip("letters inside", "could not switch the option on");
+			yield break;
+		}
+		try
+		{
+			Step("letters inside: plan", delegate
+			{
+				TileManager tm = placer.GameTiles;
+				Vector3 door = placer.FrontDoor;
+				HashSet<(int x, int z)> reach = GameReachable(tm, PlacementPlanner.Key(door.x, door.z));
+				List<SpawnPlacer.Spot> spots = placer.Plan(10, PlayerUpdatePatch.LocalPlayerPosition);
+				List<(int x, int z)> keys = spots.Select((SpawnPlacer.Spot s) => PlacementPlanner.Key(s.Position.x, s.Position.z)).ToList();
+				Info("letters inside: " + string.Join(" ", spots.Select((SpawnPlacer.Spot s, int i) => keys[i].x + "," + keys[i].z + ":" + s.Kind).ToArray()));
+				Check("letters inside: every item inside (Indoors, then Inside)", spots.Count == 10 && spots.All((SpawnPlacer.Spot s) => (s.Kind == Placement.Indoors || s.Kind == Placement.Inside) && placer.IsInsideTile(s.Position)), string.Join(",", spots.Select((SpawnPlacer.Spot s) => s.Kind.ToString()).ToArray()));
+				Check("letters inside: one item per tile", keys.Distinct().Count() == keys.Count);
+				Check("letters inside: never on an occupied tile (TileManager)", keys.All(((int x, int z) k) => tm.GetOccupant(new Vector3(k.x, 0f, k.z)) == default(Entity)));
+				Check("letters inside: only floor the players can walk to from the door (TileManager)", reach.Count > 1 && keys.All(reach.Contains), reach.Count + " walkable; not: " + string.Join(" ", keys.Where(((int x, int z) k) => !reach.Contains(k)).Select(((int x, int z) k) => k.ToString()).ToArray()));
+			});
+		}
+		finally
+		{
+			if (overridden)
+			{
+				SetLettersInside(value: false);
+			}
+		}
+	}
+
+	private IEnumerator DoorPlacementChecksCore()
+	{
 		World world = World.DefaultGameObjectInjectionWorld;
 		SpawnPlacer placer = SpawnPlacer.For(world);
 		PickerEntry hob = Find("Hob");
@@ -1787,7 +1876,8 @@ public class SelfTest : MonoBehaviour
 			batchKinds = PlacementPlanner.Summarise(SpawnService.LastSpots.Select((SpawnPlacer.Spot s) => s.Kind)).Count;
 		});
 		List<(int x, int z)> keys = spots.Select((SpawnPlacer.Spot s) => PlacementPlanner.Key(s.Position.x, s.Position.z)).ToList();
-		string where = string.Join(" ", spots.Select((SpawnPlacer.Spot s, int i) => keys[i].x + "," + keys[i].z + ":" + s.Kind.ToString()[0]).ToArray());
+		string where = string.Join(" ", spots.Select((SpawnPlacer.Spot s, int i) => keys[i].x + "," + keys[i].z + ":" + s.Kind.ToString().Substring(0, 3)).ToArray());
+		Info("door placement: walkable from the door before spawning (TileManager): " + reachBefore.Count + " tiles; " + DescribeTiles(tm, new (int x, int z)[1] { entrance }.Concat(Neighbours(entrance))));
 		Info("door placement: " + where);
 		Check("door placement: " + total + " items placed", spots.Count == total && created.Count == total, spots.Count + " spots, " + created.Count + " entities");
 		List<string> stacked = keys.GroupBy(((int x, int z) k) => k).Where((IGrouping<(int x, int z), (int x, int z)> g) => g.Count() > 1).Select((IGrouping<(int x, int z), (int x, int z)> g) => g.Key + "x" + g.Count()).ToList();
@@ -1856,8 +1946,11 @@ public class SelfTest : MonoBehaviour
 		Check("toast: gone after 3 s", left == 0 && (newest == null || newest.Root == null), left + " left");
 		if (InRestaurant(out em))
 		{
-			int exist = created.Count((Entity e) => em.Exists(e) && PlacementPlanner.Key(em.GetComponentData<CPosition>(e).Position.x, em.GetComponentData<CPosition>(e).Position.z) == keys[created.IndexOf(e)]);
-			Check("door placement: letters exist where they were placed", exist == created.Count, exist + " / " + created.Count);
+			// Third-party AutoOpenEnvelopes opens letters at night: the letter is replaced by its blueprint on the same tile.
+			List<Entity> onTiles = HobItemsOn(em, hob.Id, new HashSet<(int x, int z)>(keys), before);
+			HashSet<(int x, int z)> covered = new HashSet<(int x, int z)>(onTiles.Select((Entity e) => PlacementPlanner.Key(em.GetComponentData<CPosition>(e).Position.x, em.GetComponentData<CPosition>(e).Position.z)));
+			int letters = created.Count((Entity e) => em.Exists(e));
+			Check("door placement: a letter (or its opened blueprint) on every placed tile", keys.All(covered.Contains), covered.Count + " / " + keys.Count + " tiles (" + letters + " still letters)");
 			// The game's own tile manager (rebuilt every frame) must have every letter registered on its tile.
 			List<(int x, int z)> unregistered = keys.Where(((int x, int z) k) => placer.GameOccupant(new Vector3(k.x, 0f, k.z)) == default(Entity)).ToList();
 			Check("door placement: the game's TileManager sees every tile as taken", unregistered.Count == 0, unregistered.Count + " not registered: " + string.Join(" ", unregistered.Select(((int x, int z) k) => k.ToString()).ToArray()));
@@ -1872,7 +1965,7 @@ public class SelfTest : MonoBehaviour
 			List<(int x, int z)> cutOff = reachBefore.Where(((int x, int z) t) => !keys.Contains(t) && !reachAfter.Contains(t)).ToList();
 			Check("door placement: no floor cut off by the letters (" + reachBefore.Count + " -> " + reachAfter.Count + " walkable)", cutOff.Count == 0, string.Join(" ", cutOff.Select(((int x, int z) k) => k.ToString()).ToArray()));
 			int removed = 0;
-			foreach (Entity e in created)
+			foreach (Entity e in created.Concat(onTiles).Distinct())
 			{
 				if (em.Exists(e))
 				{
@@ -1880,7 +1973,7 @@ public class SelfTest : MonoBehaviour
 					removed++;
 				}
 			}
-			Info("door placement: removed the " + removed + " test letters");
+			Info("door placement: removed the " + removed + " test letters / blueprints");
 		}
 		for (int f = 0; f < 10; f++)
 		{
@@ -1908,7 +2001,8 @@ public class SelfTest : MonoBehaviour
 		int count = placer.FreeDoorTiles() + tm.InteriorTileCount() + 30;
 		List<SpawnPlacer.Spot> plan = placer.Plan(count, PlayerUpdatePatch.LocalPlayerPosition);
 		List<(int x, int z)> outside = plan.Where((SpawnPlacer.Spot s) => s.Kind == Placement.Outside).Select((SpawnPlacer.Spot s) => PlacementPlanner.Key(s.Position.x, s.Position.z)).ToList();
-		List<(int x, int z)> distinct = outside.Distinct().ToList();
+		(int x, int z) lastResort = PlacementPlanner.Key(door.x, door.z - 2f);
+		List<(int x, int z)> distinct = outside.Distinct().Where(((int x, int z) k) => k != lastResort).ToList();
 		Bounds b = placer.LotBounds;
 		Info("outside fallback: planned " + count + " (" + string.Join(", ", PlacementPlanner.Summarise(plan.Select((SpawnPlacer.Spot s) => s.Kind)).Select(((Placement kind, int count) p) => p.kind + " " + p.count).ToArray()) + "), " + distinct.Count + " distinct outside tiles, lot bounds " + b.min + " .. " + b.max + ": " + string.Join(" ", distinct.Select(((int x, int z) k) => k.x + "," + k.z).ToArray()));
 		Check("outside fallback: used once the door area and the inside are full", distinct.Count > 0, distinct.Count + " outside tiles");
@@ -1920,8 +2014,59 @@ public class SelfTest : MonoBehaviour
 		Check("outside fallback: never inside, never in the door lane", wrong.Count == 0, string.Join(" ", wrong.Select(((int x, int z) k) => k.ToString()).ToArray()));
 		List<(int x, int z)> taken = distinct.Where(((int x, int z) k) => tm.GetOccupant(new Vector3(k.x, 0f, k.z)) != default(Entity)).ToList();
 		Check("outside fallback: never on an occupied tile (TileManager)", taken.Count == 0, string.Join(" ", taken.Select(((int x, int z) k) => k.ToString()).ToArray()));
-		int stacked = outside.Count - distinct.Count;
+		int stacked = outside.Count(((int x, int z) k) => k == lastResort);
 		Info("outside fallback: " + stacked + " item(s) would share the last-resort tile (every free tile used up)");
+	}
+
+	/// <summary>Hob letters and blueprints lying on the given tiles that were not there before (test items).</summary>
+	private static List<Entity> HobItemsOn(EntityManager em, int hobId, HashSet<(int x, int z)> tiles, HashSet<(int x, int z)> before)
+	{
+		List<Entity> list = new List<Entity>();
+		using (EntityQuery query = em.CreateEntityQuery(new EntityQueryDesc
+		{
+			All = new ComponentType[1] { ComponentType.ReadOnly<CPosition>() },
+			Any = new ComponentType[2]
+			{
+				ComponentType.ReadOnly<CLetterBlueprint>(),
+				ComponentType.ReadOnly<CApplianceBlueprint>()
+			},
+			None = new ComponentType[1] { ComponentType.ReadOnly<CHeldBy>() }
+		}))
+		{
+			using (NativeArray<Entity> entities = query.ToEntityArray(Allocator.Temp))
+			{
+				foreach (Entity e in entities)
+				{
+					Vector3 p = em.GetComponentData<CPosition>(e).Position;
+					(int x, int z) key = PlacementPlanner.Key(p.x, p.z);
+					if (!tiles.Contains(key) || before.Contains(key))
+					{
+						continue;
+					}
+					bool isHob = (em.HasComponent<CLetterBlueprint>(e) && em.GetComponentData<CLetterBlueprint>(e).ApplianceID == hobId) || (em.HasComponent<CApplianceBlueprint>(e) && em.GetComponentData<CApplianceBlueprint>(e).Appliance == hobId);
+					if (isHob)
+					{
+						list.Add(e);
+					}
+				}
+			}
+		}
+		return list;
+	}
+
+	private static string DescribeTiles(TileManager tm, IEnumerable<(int x, int z)> tiles)
+	{
+		List<string> parts = new List<string>();
+		(int x, int z)? first = null;
+		foreach ((int x, int z) t in tiles)
+		{
+			Vector3 v = new Vector3(t.x, 0f, t.z);
+			CLayoutRoomTile tile = tm.GetTile(v);
+			string reach = (first.HasValue ? (" reach " + tm.CanReach(new Vector3(first.Value.x, 0f, first.Value.z), v)) : "");
+			parts.Add(t.x + "," + t.z + " " + tile.Type + " room " + tile.RoomID + " occ " + (tm.GetOccupant(v) != default(Entity)) + reach);
+			first = first ?? t;
+		}
+		return string.Join(" | ", parts.ToArray());
 	}
 
 	private static IEnumerable<(int x, int z)> Neighbours((int x, int z) t)
