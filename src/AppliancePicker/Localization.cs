@@ -83,7 +83,10 @@ public static class L10n
 		["(at the door)"] = "（门口）",
 		["(inside, the door area is full)"] = "（室内空地，门口已满）",
 		["(outside, no free tile left near the door)"] = "（门外，门口和室内都已无空位）",
-		["(next to you)"] = "（你身旁）"
+		["(next to you)"] = "（你身旁）",
+		["(inside)"] = "（室内）",
+		["(next to another player)"] = "（其他玩家身旁）",
+		["(next to {0})"] = "（{0}身旁）"
 	};
 
 	/// <summary>True when the game's interface language is Chinese (Simplified or Traditional).</summary>

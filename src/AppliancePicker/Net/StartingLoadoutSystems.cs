@@ -87,7 +87,7 @@ public class ProvideStartingLoadout : GenericSystemBase, IModSystem
 			{
 				provided[item.Key] = kinds.Count;
 				// One toast per blueprint (×N), shown once the new restaurant has faded in.
-				SpawnService.Announce(item.Key, kinds, ToastDelay);
+				SpawnService.Announce(item.Key, kinds, 0, ToastDelay);
 			}
 			else
 			{

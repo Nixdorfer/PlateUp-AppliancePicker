@@ -48,7 +48,11 @@ public static class SpawnService
 	/// <summary>Entities the last host-side spawn created (self-test cleanup).</summary>
 	internal static List<Entity> LastEntities { get; private set; } = new List<Entity>();
 
-	private static readonly Queue<PickerResult> _notices = new Queue<PickerResult>();
+	/// <summary>Spawn notices for the other players, each with the (unscaled) time it is due to be shown.</summary>
+	private static readonly Queue<(float due, PickerResult notice)> _notices = new Queue<(float due, PickerResult notice)>();
+
+	/// <summary>A notice that could not be sent this long after it was due (no channel) is dropped, not replayed later.</summary>
+	private const float NoticeExpiry = 10f;
 
 	private static int _noticeSeq;
 
@@ -102,7 +106,7 @@ public static class SpawnService
 			{
 				throw new InvalidOperationException("no game world");
 			}
-			ExecuteSpawn(world, entry.Id, PlayerUpdatePatch.LocalPlayerPosition, originalPrice, count);
+			ExecuteSpawn(world, entry.Id, PlayerUpdatePatch.LocalPlayerPosition, originalPrice, count, PlayerUpdatePatch.LocalPlayerId);
 			return Outcome.Spawned;
 		}
 		catch (Exception ex)
@@ -144,9 +148,10 @@ public static class SpawnService
 	/// Host side of every spawn (own F6 / pause menu, other players' requests): <paramref name="count" /> blueprint
 	/// letters or decor rolls, one per free tile at the front door (then inside, see <see cref="SpawnPlacer" />), a
 	/// toast here and a notice for every other player. <paramref name="near" /> is the requesting player's position,
-	/// used only where there is no restaurant door (HQ).
+	/// used only where there is no restaurant door (HQ); <paramref name="requester" /> is that player's ID (the toast
+	/// says "next to you" only on their screen).
 	/// </summary>
-	public static string ExecuteSpawn(World world, int id, Vector3 near, bool paid, int count = 1)
+	public static string ExecuteSpawn(World world, int id, Vector3 near, bool paid, int count = 1, int requester = 0)
 	{
 		if (!ApplianceRegistry.IsReady)
 		{
@@ -174,7 +179,7 @@ public static class SpawnService
 		}
 		LastSpots = spots;
 		LastEntities = created;
-		Announce(id, spots.Select((SpawnPlacer.Spot s) => s.Kind));
+		Announce(id, spots.Select((SpawnPlacer.Spot s) => s.Kind), requester);
 		return id + ":" + string.Join(",", PlacementPlanner.Summarise(spots.Select((SpawnPlacer.Spot s) => s.Kind)).Select(((Placement kind, int count) p) => p.kind.ToString().ToLowerInvariant() + "x" + p.count).ToArray());
 	}
 
@@ -207,43 +212,61 @@ public static class SpawnService
 
 	/// <summary>
 	/// Host: a toast for the local player and a notice for everyone else (sent by the request handler), one per kind
-	/// of place (e.g. "Hob ×8 (at the door)" and "Hob ×4 (inside)").
+	/// of place (e.g. "Hob ×8 (at the door)" and "Hob ×4 (inside)"). With a <paramref name="delay" /> (a new run
+	/// fading in) the notices are held back just as long, so every player sees the toast at the same time.
+	/// <paramref name="requester" /> is the player the items were placed next to (HQ), 0 for nobody in particular.
 	/// </summary>
-	internal static void Announce(int id, IEnumerable<Placement> kinds, float delay = 0f)
+	internal static void Announce(int id, IEnumerable<Placement> kinds, int requester = 0, float delay = 0f)
 	{
+		float due = UnityEngine.Time.unscaledTime + Mathf.Max(0f, delay);
 		foreach ((Placement kind, int count) in PlacementPlanner.Summarise(kinds))
 		{
-			ShowToast(id, count, kind, delay);
+			ShowToast(id, count, kind, requester, delay);
 			if (_notices.Count < 64)
 			{
-				_notices.Enqueue(new PickerResult
+				_notices.Enqueue((due, new PickerResult
 				{
 					RequestId = "",
+					PlayerId = requester,
 					Ok = true,
 					HasNotice = true,
 					NoticeId = id,
 					NoticeCount = count,
 					NoticePlace = (int)kind,
 					NoticeSeq = ++_noticeSeq
-				});
+				}));
 			}
 		}
 	}
 
-	/// <summary>Host: the next spawn notice to broadcast, if any.</summary>
+	/// <summary>True when a spawn notice is due to be broadcast (stale ones are dropped).</summary>
+	internal static bool HasDueNotice()
+	{
+		float now = UnityEngine.Time.unscaledTime;
+		while (_notices.Count > 0 && now - _notices.Peek().due > NoticeExpiry)
+		{
+			_notices.Dequeue();
+		}
+		return _notices.Count > 0 && _notices.Peek().due <= now;
+	}
+
+	/// <summary>Host: the next spawn notice that is due, if any. Call only when it can be sent (it leaves the queue).</summary>
 	internal static bool TakeNotice(out PickerResult notice)
 	{
-		if (_notices.Count > 0)
+		if (HasDueNotice())
 		{
-			notice = _notices.Dequeue();
+			notice = _notices.Dequeue().notice;
 			return true;
 		}
 		notice = null;
 		return false;
 	}
 
-	/// <summary>Shows the toast for a spawn in this player's language.</summary>
-	internal static void ShowToast(int id, int count, Placement kind, float delay = 0f)
+	/// <summary>
+	/// Shows the toast for a spawn in this player's language. Near a player (HQ): "next to you" for the player who
+	/// asked (or when nobody did), "next to &lt;name&gt;" for everyone else.
+	/// </summary>
+	internal static void ShowToast(int id, int count, Placement kind, int requester = 0, float delay = 0f)
 	{
 		if (!ApplianceRegistry.IsReady)
 		{
@@ -263,7 +286,28 @@ public static class SpawnService
 			isDecor = appliance == null;
 			name = (appliance != null) ? ApplianceRegistry.GetDisplayName(appliance) : ("#" + id);
 		}
-		SpawnToast.Show(SpawnToast.Compose(name, isDecor, count, kind), delay);
+		string nextTo = null;
+		if (kind == Placement.Player && requester != 0 && requester != PlayerUpdatePatch.LocalPlayerId)
+		{
+			nextTo = PlayerName(requester);
+		}
+		SpawnToast.Show(SpawnToast.Compose(name, isDecor, count, kind, nextTo), delay);
+	}
+
+	/// <summary>The player's name, or "" when unknown (the toast then says "next to another player").</summary>
+	private static string PlayerName(int playerId)
+	{
+		try
+		{
+			if (Players.Main != null && Players.Main.Has(playerId))
+			{
+				return Players.Main.Get(playerId).Username ?? "";
+			}
+		}
+		catch (Exception)
+		{
+		}
+		return "";
 	}
 
 	/// <summary>Same components as the shop's wallpaper / floor delivery (HandleNewShop.AddDecorationItem), but kept after the day starts.</summary>

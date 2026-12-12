@@ -1607,6 +1607,12 @@ public class SelfTest : MonoBehaviour
 		}
 		Vector3 door = placer.FrontDoor;
 		Vector3 outsideDoor = door - new Vector3(0f, 0f, 1f);
+		// Toasts of earlier checks would push these into the queue: start with an empty list.
+		float clearUntil = Time.unscaledTime + ToastTiming.Lifetime + 1f;
+		while ((SpawnToast.Active.Count > 0 || SpawnToast.Waiting > 0) && Time.unscaledTime < clearUntil)
+		{
+			yield return null;
+		}
 		HashSet<(int x, int z)> before = placer.OccupiedTiles();
 		int freeDoor = placer.FreeDoorTiles();
 		const int singles = 6;
@@ -1641,13 +1647,22 @@ public class SelfTest : MonoBehaviour
 		List<(int x, int z)> onOccupied = keys.Where(((int x, int z) k) => before.Contains(k)).ToList();
 		Check("door placement: never on a tile that already had furniture / a letter", onOccupied.Count == 0, string.Join(" ", onOccupied.Select(((int x, int z) k) => k.ToString()).ToArray()));
 		int doorCount = Math.Min(freeDoor, total);
-		Check("door placement: the first " + doorCount + " at the door", spots.Take(doorCount).All((SpawnPlacer.Spot s) => s.Kind == Placement.Door), where);
+		// The game's "letters spawn inside" option: the post tiles are inside near the players, in the game's order.
+		bool lettersInside = Preferences.Get<bool>(Pref.LettersSpawnInside);
+		Placement postKind = lettersInside ? Placement.Indoors : Placement.Door;
+		Check("door placement: the first " + doorCount + " on the post tiles (" + postKind + ")", spots.Take(doorCount).All((SpawnPlacer.Spot s) => s.Kind == postKind), where);
+		if (lettersInside)
+		{
+			Info("door placement: the game's \"letters spawn inside\" option is on; door distance checks skipped");
+		}
 		List<float> doorDistances = spots.Where((SpawnPlacer.Spot s) => s.Kind == Placement.Door).Select((SpawnPlacer.Spot s) => PlacementPlanner.DistanceSq(PlacementPlanner.Key(s.Position.x, s.Position.z), outsideDoor.x, outsideDoor.z)).ToList();
 		bool nearestFirst = doorDistances.Count > 0 && doorDistances.Zip(doorDistances.Skip(1), (float a, float b) => a <= b + 0.01f).All((bool ok) => ok);
-		Check("door placement: nearest to the door first", nearestFirst, (doorDistances.Count > 0) ? ("first " + Mathf.Sqrt(doorDistances[0]).ToString("0.0") + " tiles from the door") : "no door tile");
+		Check("door placement: nearest to the door first", lettersInside || nearestFirst, (doorDistances.Count > 0) ? ("first " + Mathf.Sqrt(doorDistances[0]).ToString("0.0") + " tiles from the door") : "no door tile");
 		List<SpawnPlacer.Spot> overflow = spots.Skip(doorCount).ToList();
 		Check("door placement: overflow (" + overflow.Count + ") on free floor inside", overflow.Count >= 3 && overflow.All((SpawnPlacer.Spot s) => s.Kind == Placement.Inside && placer.IsInsideTile(s.Position)), string.Join(" ", overflow.Select((SpawnPlacer.Spot s) => s.Kind + "@" + s.Position).ToArray()));
-		Check("door placement: not at the player", !spots.Take(1).Any((SpawnPlacer.Spot s) => PlacementPlanner.Key(s.Position.x, s.Position.z) == PlacementPlanner.Key(PlayerUpdatePatch.LocalPlayerPosition.x, PlayerUpdatePatch.LocalPlayerPosition.z) && Vector3.Distance(s.Position, outsideDoor) > 3f));
+		// Only when the door area had room: the first item must be right in front of the door (where the player is
+		// does not matter).
+		Check("door placement: first item right at the door (not at the player)", freeDoor == 0 || lettersInside || (spots.Count > 0 && spots[0].Kind == Placement.Door && Vector3.Distance(spots[0].Position, outsideDoor) <= 3f), (spots.Count == 0) ? "none" : (spots[0].Kind + "@" + spots[0].Position + ", player " + PlayerUpdatePatch.LocalPlayerPosition));
 		// Toasts: one per single spawn, one per kind of place for the batch.
 		IReadOnlyList<SpawnToast.Toast> toasts = SpawnToast.Active;
 		Check("toast: one per spawn (batch: one per place, ×N)", SpawnToast.Shown - shownBefore == singles + batchKinds, (SpawnToast.Shown - shownBefore) + " shown");
@@ -1693,8 +1708,10 @@ public class SelfTest : MonoBehaviour
 		{
 			int exist = created.Count((Entity e) => em.Exists(e) && PlacementPlanner.Key(em.GetComponentData<CPosition>(e).Position.x, em.GetComponentData<CPosition>(e).Position.z) == keys[created.IndexOf(e)]);
 			Check("door placement: letters exist where they were placed", exist == created.Count, exist + " / " + created.Count);
-			HashSet<(int x, int z)> after = placer.OccupiedTiles();
-			Check("door placement: the game sees the tiles as taken", keys.All(((int x, int z) k) => after.Contains(k)) && placer.FreeDoorTiles() == Math.Max(0, freeDoor - doorCount));
+			// The game's own tile manager (rebuilt every frame) must have every letter registered on its tile.
+			List<(int x, int z)> unregistered = keys.Where(((int x, int z) k) => placer.GameOccupant(new Vector3(k.x, 0f, k.z)) == default(Entity)).ToList();
+			Check("door placement: the game's TileManager sees every tile as taken", unregistered.Count == 0, unregistered.Count + " not registered: " + string.Join(" ", unregistered.Select(((int x, int z) k) => k.ToString()).ToArray()));
+			Check("door placement: door area used up by exactly these items", placer.FreeDoorTiles() == Math.Max(0, freeDoor - doorCount), placer.FreeDoorTiles() + " free, expected " + Math.Max(0, freeDoor - doorCount));
 			int removed = 0;
 			foreach (Entity e in created)
 			{

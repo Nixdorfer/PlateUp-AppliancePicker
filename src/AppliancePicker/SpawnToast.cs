@@ -12,9 +12,11 @@ namespace AppliancePicker;
 /// "Blueprint spawned" notifications in the top-right corner. A toast appears at full opacity at once (no fade-in),
 /// stays for <see cref="ToastTiming.Lifetime" /> seconds in total and fades out at the end. They form a list under
 /// each other, oldest on top: a new toast joins at the bottom, and when the top one is gone the rest scroll up into
-/// the free space. Every toast stays at least one slot below the one above it, so they never overlap. Unscaled time, so
-/// it works while paused and in the HQ. Its own canvas has no raycaster and every graphic ignores raycasts: it never
-/// takes input or blocks a click.
+/// the free space. Every toast stays at least one slot below the one above it, so they never overlap. At most
+/// <see cref="MaxVisible" /> are on screen: more wait in a queue while the oldest ones start fading early, so none is
+/// skipped. Unscaled time, so it works while paused and in the HQ; a long frame (loading stutter) does not count, so a
+/// toast is never used up unseen. Its own canvas has no raycaster and every graphic ignores raycasts: it never takes
+/// input or blocks a click.
 /// </summary>
 public class SpawnToast : MonoBehaviour
 {
@@ -45,6 +47,9 @@ public class SpawnToast : MonoBehaviour
 
 	private const float Step = Height + Gap;
 
+	/// <summary>Longest frame that counts towards a toast's age; the rest of a stall is not counted.</summary>
+	private const float MaxFrame = 0.25f;
+
 	private static SpawnToast _instance;
 
 	private static Font _font;
@@ -52,6 +57,8 @@ public class SpawnToast : MonoBehaviour
 	private readonly List<Toast> _toasts = new List<Toast>();
 
 	private readonly List<(float at, string text)> _later = new List<(float at, string text)>();
+
+	private readonly Queue<string> _waiting = new Queue<string>();
 
 	private Canvas _canvas;
 
@@ -62,8 +69,11 @@ public class SpawnToast : MonoBehaviour
 
 	internal static Canvas Canvas => (_instance == null) ? null : _instance._canvas;
 
-	/// <summary>Toasts shown since start (self-test).</summary>
+	/// <summary>Toasts shown or queued to be shown since start (self-test).</summary>
 	internal static int Shown { get; private set; }
+
+	/// <summary>Toasts waiting for a free slot (self-test).</summary>
+	internal static int Waiting => (_instance == null) ? 0 : _instance._waiting.Count;
 
 	/// <summary>Shows a toast (main thread), after <paramref name="delay" /> seconds (e.g. while a new run fades in).</summary>
 	public static void Show(string text, float delay = 0f)
@@ -77,7 +87,7 @@ public class SpawnToast : MonoBehaviour
 			}
 			else
 			{
-				toasts.Add(text);
+				toasts.Enter(text);
 			}
 		}
 		catch (Exception ex)
@@ -86,8 +96,11 @@ public class SpawnToast : MonoBehaviour
 		}
 	}
 
-	/// <summary>Toast text in the game's language: what was spawned, how many, and where it was put.</summary>
-	public static string Compose(string name, bool isDecor, int count, Placement place)
+	/// <summary>
+	/// Toast text in the game's language: what was spawned, how many, and where it was put. <paramref name="nextTo" />:
+	/// placed next to another player (null: next to this player; "": a player whose name is unknown).
+	/// </summary>
+	public static string Compose(string name, bool isDecor, int count, Placement place, string nextTo = null)
 	{
 		string what = (count > 1) ? (name + " ×" + count) : name;
 		string head = isDecor ? L10n.F("Spawned: {0}", what) : L10n.F("Blueprint spawned: {0}", what);
@@ -95,8 +108,9 @@ public class SpawnToast : MonoBehaviour
 		{
 			Placement.Door => L10n.T("(at the door)"),
 			Placement.Inside => L10n.T("(inside, the door area is full)"),
+			Placement.Indoors => L10n.T("(inside)"),
 			Placement.Outside => L10n.T("(outside, no free tile left near the door)"),
-			_ => L10n.T("(next to you)")
+			_ => (nextTo == null) ? L10n.T("(next to you)") : ((nextTo.Length == 0) ? L10n.T("(next to another player)") : L10n.F("(next to {0})", nextTo))
 		};
 		return head + " " + where;
 	}
@@ -139,13 +153,31 @@ public class SpawnToast : MonoBehaviour
 		_area.sizeDelta = new Vector2(Width, (Height + Gap) * MaxVisible);
 	}
 
+	/// <summary>Shows the toast now, or queues it while the list is full (the oldest ones then fade out early).</summary>
+	private void Enter(string text)
+	{
+		Shown++;
+		if (_toasts.Count >= MaxVisible || _waiting.Count > 0)
+		{
+			_waiting.Enqueue(text);
+			Hurry(Time.unscaledTime);
+			return;
+		}
+		Add(text);
+	}
+
+	/// <summary>For every waiting toast, one of the oldest starts its fade now (if it hasn't yet): a quick turnover, no skipping.</summary>
+	private void Hurry(float now)
+	{
+		float fadeStart = ToastTiming.Lifetime - ToastTiming.Fade;
+		for (int i = 0; i < _toasts.Count && i < _waiting.Count; i++)
+		{
+			_toasts[i].Born = Mathf.Min(_toasts[i].Born, now - fadeStart);
+		}
+	}
+
 	private void Add(string text)
 	{
-		if (_toasts.Count >= MaxVisible)
-		{
-			// The oldest (top) one makes room at once; the others scroll up.
-			Remove(_toasts[0]);
-		}
 		GameObject root = new GameObject("Toast", typeof(RectTransform), typeof(Image), typeof(CanvasGroup));
 		root.transform.SetParent(_area, worldPositionStays: false);
 		Image background = root.GetComponent<Image>();
@@ -206,7 +238,6 @@ public class SpawnToast : MonoBehaviour
 		};
 		rect.anchoredPosition = new Vector2(0f, y);
 		_toasts.Add(toast);
-		Shown++;
 	}
 
 	private void Remove(Toast toast)
@@ -224,13 +255,27 @@ public class SpawnToast : MonoBehaviour
 		{
 			float now = Time.unscaledTime;
 			float delta = Time.unscaledDeltaTime;
+			if (delta > MaxFrame)
+			{
+				// A stall (loading, a hitch): it does not count towards any toast's 3 s or any delay.
+				float skip = delta - MaxFrame;
+				delta = MaxFrame;
+				foreach (Toast stalled in _toasts)
+				{
+					stalled.Born += skip;
+				}
+				for (int i = 0; i < _later.Count; i++)
+				{
+					_later[i] = (_later[i].at + skip, _later[i].text);
+				}
+			}
 			for (int i = 0; i < _later.Count; i++)
 			{
 				if (_later[i].at <= now)
 				{
 					string text = _later[i].text;
 					_later.RemoveAt(i--);
-					Add(text);
+					Enter(text);
 				}
 			}
 			for (int i = _toasts.Count - 1; i >= 0; i--)
@@ -243,6 +288,14 @@ public class SpawnToast : MonoBehaviour
 					continue;
 				}
 				toast.Group.alpha = ToastTiming.Alpha(age);
+			}
+			while (_waiting.Count > 0 && _toasts.Count < MaxVisible)
+			{
+				Add(_waiting.Dequeue());
+			}
+			if (_waiting.Count > 0)
+			{
+				Hurry(now);
 			}
 			for (int i = 0; i < _toasts.Count; i++)
 			{

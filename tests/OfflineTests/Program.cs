@@ -374,8 +374,33 @@ public static class Program
 		List<((int x, int z) tile, Placement kind)> filled = roomPlanner.Take(20);
 		HashSet<(int x, int z)> left = new HashSet<(int x, int z)>(room.Where((t) => !roomPlanner.IsTaken(t)));
 		Check("floor: filling a room leaves every free tile reachable", filled.Count >= 8 && FloorGraph.Reachable((2, 0), RoomPassable, CanStep).SetEquals(left), filled.Count + " placed, " + left.Count + " free");
-		PickerResult notice = new PickerResult { HasNotice = true, NoticeId = -12345, NoticeCount = 4, NoticePlace = (int)Placement.Inside, NoticeSeq = 7, Ok = true };
-		Check("codec: spawn notice round trip", ChannelCodec.TryDecodeResult(ChannelCodec.Encode(notice), out var n) && n.HasNotice && n.NoticeId == -12345 && n.NoticeCount == 4 && n.NoticePlace == 1 && n.NoticeSeq == 7 && !n.HasLoadout);
+		// Access: a hob at (1,2) against the back wall (z=3 outside the room) with free sides (0,2) and (2,2).
+		HashSet<(int x, int z)> appliances = new HashSet<(int x, int z)> { (1, 2) };
+		bool AccessPassable((int x, int z) t) => room.Contains(t) && !appliances.Contains(t) && !blocked.Contains(t);
+		blocked.Clear();
+		Check("floor: a tile next to an appliance with another free side can be taken", !FloorGraph.CutsOffAccess((0, 2), appliances.Contains, AccessPassable, CanStep));
+		blocked.Add((0, 2));
+		blocked.Add((1, 1));
+		Check("floor: never take an appliance's last free side", FloorGraph.CutsOffAccess((2, 2), appliances.Contains, AccessPassable, CanStep));
+		Check("floor: tiles away from appliances are never 'access' tiles", !FloorGraph.CutsOffAccess((4, 0), appliances.Contains, AccessPassable, CanStep));
+		// A chair (3,0) whose only other open side is behind the wall between x=3 and x=4 does not count through the wall.
+		blocked.Clear();
+		HashSet<(int x, int z)> chair = new HashSet<(int x, int z)> { (3, 0) };
+		Check("floor: a free tile behind a wall is no free side (the chair's last side is kept)", FloorGraph.CutsOffAccess((2, 0), chair.Contains, (t) => room.Contains(t) && !chair.Contains(t) && t != (3, 1), CanStep));
+		blocked.Clear();
+		// The game's delivery area (IsSuitableEmptyTile): bounds plus two rows in front, nothing beyond.
+		Check("placement: outdoor fallback stays in the delivery area", PlacementPlanner.InDeliveryBounds((0, -2), 0f, 0f, 10f, 8f) && PlacementPlanner.InDeliveryBounds((10, 8), 0f, 0f, 10f, 8f)
+			&& !PlacementPlanner.InDeliveryBounds((0, -3), 0f, 0f, 10f, 8f) && !PlacementPlanner.InDeliveryBounds((-1, 0), 0f, 0f, 10f, 8f) && !PlacementPlanner.InDeliveryBounds((11, 0), 0f, 0f, 10f, 8f) && !PlacementPlanner.InDeliveryBounds((5, 9), 0f, 0f, 10f, 8f));
+		// HQ: an L-shaped room, the player at (0,0); (1,1) is behind a wall (no step from (1,0) or (0,1)), (0,-1) is outside.
+		HashSet<(int x, int z)> hqRoom = new HashSet<(int x, int z)> { (0, 0), (1, 0), (0, 1), (1, 1), (2, 1), (2, 0) };
+		bool HqStep((int x, int z) a, (int x, int z) b) => !((a == (1, 0) && b == (1, 1)) || (a == (1, 1) && b == (1, 0)) || (a == (0, 1) && b == (1, 1)) || (a == (1, 1) && b == (0, 1)));
+		bool HqPassable((int x, int z) t) => hqRoom.Contains(t);
+		List<(int x, int z)> hqOrder = PlacementPlanner.Around((0, 0), 2).Where((t) => t == (0, 0) || FloorGraph.Reachable((0, 0), HqPassable, HqStep).Contains(t)).ToList();
+		Check("placement: HQ never behind a wall or outside the building", hqOrder.Contains((1, 1)) && !hqOrder.Contains((0, -1)) && hqOrder[0] == (0, 0), string.Join(" ", hqOrder));
+		Check("placement: HQ room tile behind a wall is reached only the long way", FloorGraph.Reachable((0, 0), (t) => hqRoom.Contains(t) && t != (2, 1), HqStep).Contains((1, 1)) == false);
+		PickerResult notice = new PickerResult { HasNotice = true, NoticeId = -12345, NoticeCount = 4, NoticePlace = (int)Placement.Inside, NoticeSeq = 7, PlayerId = 42, Ok = true };
+		Check("codec: spawn notice round trip (with the requesting player)", ChannelCodec.TryDecodeResult(ChannelCodec.Encode(notice), out var n) && n.HasNotice && n.NoticeId == -12345 && n.NoticeCount == 4 && n.NoticePlace == 1 && n.NoticeSeq == 7 && n.PlayerId == 42 && !n.HasLoadout);
+		Check("placement: the 'letters inside' kind is its own value", (int)Placement.Indoors == 4 && Placement.Indoors != Placement.Inside);
 		Check("codec: plain result has no notice", ChannelCodec.TryDecodeResult(ChannelCodec.Encode(new PickerResult { RequestId = "x" }), out var plainResult) && !plainResult.HasNotice);
 		Check("codec: spawn count travels", ChannelCodec.TryDecodeRequest(ChannelCodec.Encode(new PickerRequest { Op = PickerRequest.OpSpawn, Count = 12 }), out var countRequest) && countRequest.Count == 12);
 	}

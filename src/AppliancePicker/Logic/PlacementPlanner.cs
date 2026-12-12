@@ -14,7 +14,9 @@ public enum Placement
 	/// <summary>Last resort: the nearest free outdoor tile beyond the post rows (everything else was full).</summary>
 	Outside = 2,
 	/// <summary>No restaurant door (e.g. the HQ): the nearest free tile around the player.</summary>
-	Player = 3
+	Player = 3,
+	/// <summary>The game's "letters spawn inside" option is on: inside near the players, like the game's own letters.</summary>
+	Indoors = 4
 }
 
 /// <summary>
@@ -159,6 +161,16 @@ public sealed class PlacementPlanner
 		return ByDistance(tiles, origin.x, origin.z);
 	}
 
+	/// <summary>
+	/// The area the game itself delivers to (TileManager.IsSuitableEmptyTile without allow_oob): the restaurant's
+	/// bounds grown by 0.1, plus two rows in front of it. Outdoor fallback tiles never go beyond it (no road, no
+	/// unreachable outskirts).
+	/// </summary>
+	public static bool InDeliveryBounds((int x, int z) tile, float minX, float minZ, float maxX, float maxZ)
+	{
+		return tile.x >= minX - 0.1f && tile.x <= maxX + 0.1f && tile.z >= minZ - 2.1f && tile.z <= maxZ + 0.1f;
+	}
+
 	public static float DistanceSq((int x, int z) tile, float ox, float oz)
 	{
 		float dx = tile.x - ox;
@@ -243,6 +255,39 @@ public static class FloorGraph
 			return false;
 		}
 		return Reachable(entrance, passable, canStep, tile).Count == before.Count - 1;
+	}
+
+	/// <summary>
+	/// True when an item on <paramref name="tile" /> would take away the last free side of a neighbouring appliance
+	/// (a hob's or a chair's only reachable face): the players / customers could no longer use it.
+	/// </summary>
+	/// <param name="isAppliance">Tile holds furniture that is used from a neighbouring tile.</param>
+	/// <param name="passable">Free floor (no wall, appliance or item).</param>
+	public static bool CutsOffAccess((int x, int z) tile, Func<(int x, int z), bool> isAppliance, Func<(int x, int z), bool> passable, Func<(int x, int z), (int x, int z), bool> canStep)
+	{
+		foreach ((int x, int z) step in Steps)
+		{
+			(int x, int z) appliance = (tile.x + step.x, tile.z + step.z);
+			if (!isAppliance(appliance) || !canStep(appliance, tile))
+			{
+				continue;
+			}
+			bool otherSide = false;
+			foreach ((int x, int z) side in Steps)
+			{
+				(int x, int z) face = (appliance.x + side.x, appliance.z + side.z);
+				if (face != tile && passable(face) && canStep(appliance, face))
+				{
+					otherSide = true;
+					break;
+				}
+			}
+			if (!otherSide)
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 }
 
