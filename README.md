@@ -57,10 +57,10 @@ dotnet run --project tests/OfflineTests -- path/to/appliances-dump.json
 ```
 
 Offline checks of the catalog rules, the hover text and the channel format against a dump of the game data.
-In-game self-test: start the game with `--apcn-selftest` (optional `--apcn-selftest-wait=SECONDS`, `--apcn-selftest-quit`).
+In-game self-test: start the game with `--apcn-selftest` (optional `--apcn-selftest-wait=SECONDS`, `--apcn-selftest-quit`, `--apcn-selftest-startrun` = leave the title screen and start a random new restaurant from the HQ for the spawn checks; this writes an autosave).
 It writes `result.txt` and screenshots to `D:/Proj/PlateUp/_test/AppliancePicker/`; without the argument it does nothing.
 
-离线测试用游戏数据导出文件检查分类规则、悬停文本和通道格式。游戏内自检：启动参数加 `--apcn-selftest`，结果与截图写入 `D:/Proj/PlateUp/_test/AppliancePicker/`；不加参数时完全不运行。
+离线测试用游戏数据导出文件检查分类规则、悬停文本和通道格式。游戏内自检：启动参数加 `--apcn-selftest`，结果与截图写入 `D:/Proj/PlateUp/_test/AppliancePicker/`；可选 `--apcn-selftest-startrun`：自动离开标题画面并从总部开一局随机新餐厅来测试生成（会写入自动存档）；不加参数时完全不运行。
 
 ## Install / 安装
 

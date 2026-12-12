@@ -56,16 +56,41 @@ public class SelfTest : MonoBehaviour
 		return arg?.Substring(prefix.Length + 1);
 	}
 
+	private static SelfTest _runner;
+
+	private static bool _started;
+
+	private static float _nextTick;
+
 	public static void StartIfRequested()
 	{
-		if (!Enabled)
+		if (!Enabled || _started)
 		{
 			return;
 		}
+		_started = true;
+		// A runner created during mod activation does not survive the boot sequence, so it is (re)created lazily
+		// from a render callback once the game is actually ticking.
+		Application.onBeforeRender += EnsureRunner;
+		Debug.Log("[Dory's Appliance Picker] self-test armed");
+	}
+
+	private static void EnsureRunner()
+	{
+		if (_runner != null || Time.realtimeSinceStartup < _nextTick)
+		{
+			return;
+		}
+		_nextTick = Time.realtimeSinceStartup + 1f;
 		GameObject gameObject = new GameObject("DorysAppliancePickerSelfTest");
 		UnityEngine.Object.DontDestroyOnLoad(gameObject);
-		gameObject.AddComponent<SelfTest>();
-		Debug.Log("[Dory's Appliance Picker] self-test armed");
+		_runner = gameObject.AddComponent<SelfTest>();
+		Debug.Log("[Dory's Appliance Picker] self-test runner created");
+	}
+
+	private void OnDestroy()
+	{
+		Debug.Log("[Dory's Appliance Picker] self-test runner destroyed");
 	}
 
 	// ---------------------------------------------------------------- result file
@@ -123,8 +148,15 @@ public class SelfTest : MonoBehaviour
 
 	// ---------------------------------------------------------------- run
 
+	private bool _ran;
+
 	private IEnumerator Start()
 	{
+		if (_ran)
+		{
+			yield break;
+		}
+		_ran = true;
 		try
 		{
 			Directory.CreateDirectory(OutDir);
@@ -133,7 +165,8 @@ public class SelfTest : MonoBehaviour
 		catch (Exception)
 		{
 		}
-		Info("self-test started " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+		Info("self-test started " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " scene=" + GameInfo.CurrentScene);
+		StartCoroutine(ScreenTicker());
 		float deadline = Time.realtimeSinceStartup + 300f;
 		while (GameData.Main == null && Time.realtimeSinceStartup < deadline)
 		{
@@ -184,6 +217,23 @@ public class SelfTest : MonoBehaviour
 		}
 		yield return RestaurantChecks();
 		Finish();
+	}
+
+	/// <summary>Diagnostics for unattended runs: a screen capture plus one state line every 20 seconds.</summary>
+	private IEnumerator ScreenTicker()
+	{
+		while (true)
+		{
+			yield return new WaitForSecondsRealtime(20f);
+			try
+			{
+				ScreenCapture.CaptureScreenshot(Path.Combine(OutDir, "tick.png"));
+				Debug.Log("[APCN SELFTEST] tick scene=" + GameInfo.CurrentScene + " localPlayer=" + PlayerUpdatePatch.HasLocalPlayer + " t=" + (int)Time.realtimeSinceStartup);
+			}
+			catch (Exception)
+			{
+			}
+		}
 	}
 
 	private void Finish()
@@ -617,7 +667,15 @@ public class SelfTest : MonoBehaviour
 		{
 			using (NativeArray<CLetterBlueprint> letters = query.ToComponentDataArray<CLetterBlueprint>(Allocator.Temp))
 			{
-				return letters.Count((CLetterBlueprint l) => l.ApplianceID == applianceId);
+				int count = letters.Count((CLetterBlueprint l) => l.ApplianceID == applianceId);
+				// Letters may already have been opened into blueprints (CApplianceBlueprint) by the game.
+				using (EntityQuery opened = em.CreateEntityQuery(typeof(CApplianceBlueprint)))
+				{
+					using (NativeArray<CApplianceBlueprint> blueprints = opened.ToComponentDataArray<CApplianceBlueprint>(Allocator.Temp))
+					{
+						return count + blueprints.Count((CApplianceBlueprint b) => b.Appliance == applianceId);
+					}
+				}
 			}
 		}
 	}
@@ -633,8 +691,111 @@ public class SelfTest : MonoBehaviour
 		}
 	}
 
+	/// <summary>
+	/// With --apcn-selftest-startrun: starts a random new restaurant from the HQ through the game's own
+	/// BeginRestaurant.InitialiseRandomRestaurant (random layout + dish from the HQ pedestals). Reflection keeps
+	/// the mod free of a Kitchen.FranchiseMode reference. Note: this writes an autosave of the new run.
+	/// </summary>
+	/// <summary>
+	/// The game boots into the title screen (scene Null) and waits for a key press. This does what the single-player
+	/// menu does: pairs the keyboard as a local player (the game's own InputSource.AssignController), picks an existing
+	/// profile that does not need the tutorial and calls Session.CreateGame without networking. Leads to the HQ.
+	/// </summary>
+	private IEnumerator StartGameFromMenu()
+	{
+		if (Session.NetworkedPlayState != Platforms.NetworkedPlayState.NotInGame)
+		{
+			yield break;
+		}
+		float until = Time.realtimeSinceStartup + 60f;
+		while (UnityEngine.Object.FindObjectOfType<MainMenuView>() == null && Time.realtimeSinceStartup < until)
+		{
+			yield return new WaitForSecondsRealtime(1f);
+		}
+		yield return new WaitForSecondsRealtime(3f);
+		System.Collections.IDictionary players = null;
+		Step("pair keyboard", delegate
+		{
+			const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+			InputSource source = InputSourceIdentifier.Default;
+			players = typeof(BaseInputSource).GetField("Players", flags)?.GetValue(source) as System.Collections.IDictionary;
+			if (players != null && players.Count == 0)
+			{
+				Type inputSystem = Type.GetType("UnityEngine.InputSystem.InputSystem, Unity.InputSystem");
+				IEnumerable devices = inputSystem?.GetProperty("devices")?.GetValue(null) as IEnumerable;
+				object keyboard = devices?.Cast<object>().FirstOrDefault((object d) => (d.GetType().GetProperty("path")?.GetValue(d) as string) == "/Keyboard");
+				Info("pairing keyboard: " + (keyboard != null));
+				typeof(InputSource).GetMethod("AssignController", flags)?.Invoke(source, new object[1] { keyboard });
+			}
+		});
+		until = Time.realtimeSinceStartup + 15f;
+		while (players != null && players.Count == 0 && Time.realtimeSinceStartup < until)
+		{
+			yield return new WaitForSecondsRealtime(0.5f);
+		}
+		Step("create game", delegate
+		{
+			if (players == null || players.Count == 0)
+			{
+				Info("create game: no local input player");
+				return;
+			}
+			int playerId = (int)players.Keys.Cast<object>().First();
+			ProfileIdentifier profile = default(ProfileIdentifier);
+			bool found = false;
+			foreach (ProfileIdentifier candidate in ProfileStore.Main.AvailableProfiles())
+			{
+				if (ProfileStore.Main.TryGetProfile(candidate, out var data) && !data.RequiresTutorial)
+				{
+					profile = candidate;
+					found = true;
+					break;
+				}
+			}
+			if (!found)
+			{
+				profile = ProfileAccessor.EnsureProfile(InputSourceIdentifier.Default.GetPlatformUser(playerId)).Identifier;
+			}
+			Session.RetainedPlayers.Clear();
+			Session.RetainedPlayers.Add(new RetainedPlayer
+			{
+				PlayerProfile = profile,
+				InputPlayerID = playerId
+			});
+			Session.CreateGame(allow_networking: false, retain_players: false);
+			Info("create game: player=" + playerId + " profile=" + profile + " (existing=" + found + ")");
+		});
+	}
+
+	private IEnumerator StartRun()
+	{
+		yield return StartGameFromMenu();
+		float until = Time.realtimeSinceStartup + 180f;
+		while (GameInfo.CurrentScene != SceneType.Franchise && Time.realtimeSinceStartup < until)
+		{
+			yield return new WaitForSecondsRealtime(1f);
+		}
+		yield return new WaitForSecondsRealtime(5f);
+		IEnumerator routine = null;
+		Step("start run", delegate
+		{
+			Type type = Type.GetType("Kitchen.BeginRestaurant, Kitchen.FranchiseMode");
+			object instance = type?.GetProperty("Instance", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public)?.GetValue(null);
+			routine = instance?.GetType().GetMethod("InitialiseRandomRestaurant")?.Invoke(instance, null) as IEnumerator;
+			Info("start run: scene=" + GameInfo.CurrentScene + " BeginRestaurant=" + (instance != null) + " routine=" + (routine != null) + " localPlayer=" + PlayerUpdatePatch.HasLocalPlayer);
+		});
+		if (routine != null)
+		{
+			StartCoroutine(routine);
+		}
+	}
+
 	private IEnumerator RestaurantChecks()
 	{
+		if (Environment.GetCommandLineArgs().Contains("--apcn-selftest-startrun"))
+		{
+			yield return StartRun();
+		}
 		float wait = 900f;
 		if (float.TryParse(ArgValue("--apcn-selftest-wait"), out var seconds))
 		{
@@ -677,7 +838,7 @@ public class SelfTest : MonoBehaviour
 				Check("spawn wallpaper (host path)", SpawnService.Spawn(wallpaper, originalPrice: false, out error) == SpawnService.Outcome.Spawned, error);
 			}
 		});
-		for (int i = 0; i < 30; i++)
+		for (int i = 0; i < 90; i++)
 		{
 			yield return null;
 		}
@@ -734,7 +895,7 @@ public class SelfTest : MonoBehaviour
 			yield return null;
 		}
 		PickerChannelView.ResultReceived -= listener;
-		for (int j = 0; j < 30; j++)
+		for (int j = 0; j < 90; j++)
 		{
 			yield return null;
 		}

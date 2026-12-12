@@ -433,7 +433,7 @@ public class ApplianceGUI : MonoBehaviour
 
 	private void BuildTooltip()
 	{
-		GameObject box = Box(_root.transform, "HoverCard", new Color(0.04f, 0.03f, 0.09f, 0.97f));
+		GameObject box = Box(_root.transform, "HoverCard", new Color(0.04f, 0.03f, 0.09f, 1f));
 		box.GetComponent<Image>().raycastTarget = false;
 		_tooltip = box.GetComponent<RectTransform>();
 		_tooltip.anchorMin = _tooltip.anchorMax = new Vector2(0.5f, 0.5f);
