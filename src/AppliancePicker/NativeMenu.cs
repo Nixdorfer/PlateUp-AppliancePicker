@@ -29,7 +29,8 @@ public static class NativeMenu
 
 	private static PreferenceSystemManager _prefManager;
 
-	private static readonly (ShoppingTags tag, string label)[] Categories = new(ShoppingTags, string)[14]
+	/// <summary>Category order shared by the pause menu and the F6 picker.</summary>
+	internal static readonly (ShoppingTags tag, string label)[] Categories = new(ShoppingTags, string)[14]
 	{
 		(ShoppingTags.Cooking, "Cooking"),
 		(ShoppingTags.Plumbing, "Plumbing"),
@@ -76,9 +77,13 @@ public static class NativeMenu
 		}
 		if (ApplianceRegistry.IsReady)
 		{
-			_prefManager = new PreferenceSystemManager("dory.plateup.appliancepicker", "Dory's Appliance Picker");
-			_prefManager.AddLabel("Dory's Appliance Picker");
-			_prefManager.AddSubmenu("View Mode", "AppliancePickerViewMode").AddOption("pickerViewMode", "Default", new string[2] { "Default", "Alphabetical" }, new string[2] { "Default (Categories)", "Alphabetical" }).AddSpacer()
+			_prefManager = new PreferenceSystemManager("dory.plateup.appliancepicker", L10n.T("Dory's Appliance Picker"));
+			_prefManager.AddLabel(L10n.T("Dory's Appliance Picker"));
+			_prefManager.AddSubmenu(L10n.T("View Mode"), "AppliancePickerViewMode").AddOption("pickerViewMode", "Default", new string[2] { "Default", "Alphabetical" }, new string[2]
+			{
+				L10n.T("Default (Categories)"),
+				L10n.T("Alphabetical")
+			}).AddSpacer()
 				.SubmenuDone();
 			_prefManager.AddConditionalBlocker(() => _prefManager.Get<string>("pickerViewMode") == "Default");
 			BuildPageSizeVariants(BuildAlphabeticalRanges, "Alpha");
@@ -87,17 +92,33 @@ public static class NativeMenu
 			BuildPageSizeVariants(BuildDefaultCategories, "Tag");
 			_prefManager.ConditionalBlockerDone();
 			_prefManager.AddSpacer();
-			_prefManager.AddSubmenu("Dev Options", "AppliancePickerDevOptions");
-			_prefManager.AddLabel("Appliance Picker");
-			_prefManager.AddInfo("Number of appliances shown per page in the picker's category lists.");
-			_prefManager.AddOption("pickerPageSize", 10, new int[2] { 10, 15 }, new string[2] { "Small (10)", "Large (15)" });
-			_prefManager.AddInfo("Whether spawned appliances arrive free, or with their real purchase cost.");
-			_prefManager.AddOption("spawnAtOriginalPrice", initialValue: false, new bool[2] { false, true }, new string[2] { "Free", "Original Price" });
+			_prefManager.AddSubmenu(L10n.T("Dev Options"), "AppliancePickerDevOptions");
+			_prefManager.AddLabel(L10n.T("Appliance Picker"));
+			_prefManager.AddInfo(L10n.T("Number of appliances shown per page in the picker's category lists."));
+			_prefManager.AddOption("pickerPageSize", 10, new int[2] { 10, 15 }, new string[2]
+			{
+				L10n.T("Small (10)"),
+				L10n.T("Large (15)")
+			});
+			_prefManager.AddInfo(L10n.T("Whether spawned appliances arrive free, or with their real purchase cost."));
+			_prefManager.AddOption("spawnAtOriginalPrice", initialValue: false, new bool[2] { false, true }, new string[2]
+			{
+				L10n.T("Free"),
+				L10n.T("Original Price")
+			});
 			_prefManager.AddSpacer();
-			_prefManager.AddLabel("Appliance Deleter");
-			_prefManager.AddOption("deleterEnabled", initialValue: false, new bool[2] { false, true }, new string[2] { "Disabled", "Enabled" });
-			_prefManager.AddOption("deleterRefund", initialValue: true, new bool[2] { false, true }, new string[2] { "No Refund", "Refund Purchase Cost" });
-			_prefManager.AddInfo("Home = drop a 3x3 clear zone at your position. Delete = remove everything inside it.");
+			_prefManager.AddLabel(L10n.T("Appliance Deleter"));
+			_prefManager.AddOption("deleterEnabled", initialValue: false, new bool[2] { false, true }, new string[2]
+			{
+				L10n.T("Disabled"),
+				L10n.T("Enabled")
+			});
+			_prefManager.AddOption("deleterRefund", initialValue: true, new bool[2] { false, true }, new string[2]
+			{
+				L10n.T("No Refund"),
+				L10n.T("Refund Purchase Cost")
+			});
+			_prefManager.AddInfo(L10n.T("Home = drop a 3x3 clear zone at your position. Delete = remove everything inside it."));
 			_prefManager.AddSpacer();
 			_prefManager.SubmenuDone();
 			_prefManager.RegisterMenu(PreferenceSystemManager.MenuType.PauseMenu);
@@ -136,7 +157,7 @@ public static class NativeMenu
 			{
 				placed.Add(item2);
 			}
-			AddCategorySubmenu(item, "Tag_" + tag.ToString() + "_" + keySuffix, list, pageSize);
+			AddCategorySubmenu(L10n.T(item), "Tag_" + tag.ToString() + "_" + keySuffix, list, pageSize);
 		}
 		List<Appliance> list2 = (from a in ApplianceRegistry.All
 			where !placed.Contains(a)
@@ -144,7 +165,7 @@ public static class NativeMenu
 			select a).ToList();
 		if (list2.Count > 0)
 		{
-			AddCategorySubmenu("Other", "Uncategorised_" + keySuffix, list2, pageSize);
+			AddCategorySubmenu(L10n.T("Other"), "Uncategorised_" + keySuffix, list2, pageSize);
 		}
 	}
 
@@ -163,7 +184,7 @@ public static class NativeMenu
 				select a).ToList();
 			if (list.Count != 0)
 			{
-				AddCategorySubmenu(item, "Range_" + from + to + "_" + keySuffix, list, pageSize);
+				AddCategorySubmenu(item, "Range_" + from + to + "_" + keySuffix, list, pageSize, showAssetName: true);
 			}
 		}
 		List<Appliance> list2 = (from a in ApplianceRegistry.All
@@ -172,7 +193,7 @@ public static class NativeMenu
 			select a).ToList();
 		if (list2.Count > 0)
 		{
-			AddCategorySubmenu("Other (A-Z)", "AlphaOther_" + keySuffix, list2, pageSize);
+			AddCategorySubmenu(L10n.T("Other (A-Z)"), "AlphaOther_" + keySuffix, list2, pageSize, showAssetName: true);
 		}
 	}
 
@@ -186,23 +207,53 @@ public static class NativeMenu
 		return char.ToUpperInvariant(name.TrimStart()[0]);
 	}
 
-	private static void AddCategorySubmenu(string label, string key, List<Appliance> appliances, int pageSize)
+	private static void AddCategorySubmenu(string label, string key, List<Appliance> appliances, int pageSize, bool showAssetName = false)
 	{
 		_prefManager.AddSubmenu(label, "AppliancePicker_" + key).AddPageSelector(pageSize);
 		foreach (Appliance appliance in appliances)
 		{
 			_prefManager.StartPagedItem();
-			_prefManager.AddButton(ApplianceRegistry.GetName(appliance), OnApplianceClicked, closeOnPress: false, appliance.ID, 1f, 0f);
+			_prefManager.AddButton(ButtonLabel(appliance, showAssetName), OnApplianceClicked, closeOnPress: false, appliance.ID, 1f, 0f);
 			_prefManager.PagedItemDone();
 		}
 		_prefManager.AddSpacer().SubmenuDone();
 	}
 
+	/// <summary>
+	/// The in-game name in the current language. In the A–Z view, where lists are grouped by the
+	/// asset name's first letter, a translated name also shows that asset name so the grouping makes sense.
+	/// </summary>
+	private static string ButtonLabel(Appliance appliance, bool showAssetName)
+	{
+		string displayName = ApplianceRegistry.GetDisplayName(appliance);
+		string name = ApplianceRegistry.GetName(appliance);
+		if (!showAssetName || displayName == name)
+		{
+			return displayName;
+		}
+		return displayName + " (" + name + ")";
+	}
+
 	private static void OnApplianceClicked(int applianceId)
 	{
 		Appliance appliance = ApplianceRegistry.All.FirstOrDefault((Appliance a) => a.ID == applianceId);
+		if (appliance != null)
+		{
+			Spawn(appliance);
+		}
+	}
+
+	/// <summary>Spawns the appliance's blueprint at the local player, free or at its original price.</summary>
+	internal static void Spawn(Appliance appliance)
+	{
 		float priceModifier = (SpawnAtOriginalPrice ? 1f : 0f);
-		int forcePrice = ((appliance != null && SpawnAtOriginalPrice) ? appliance.PurchaseCost : 0);
-		SpawnUtils.SpawnApplianceBlueprintAtPosition(applianceId, PlayerUpdatePatch.LocalPlayerPosition, priceModifier, forcePrice);
+		int forcePrice = (SpawnAtOriginalPrice ? appliance.PurchaseCost : 0);
+		SpawnUtils.SpawnApplianceBlueprintAtPosition(appliance.ID, PlayerUpdatePatch.LocalPlayerPosition, priceModifier, forcePrice);
+	}
+
+	/// <summary>Changes the Free / Original Price option (same setting as in Dev Options).</summary>
+	internal static void SetSpawnAtOriginalPrice(bool value)
+	{
+		_prefManager?.Set("spawnAtOriginalPrice", value);
 	}
 }

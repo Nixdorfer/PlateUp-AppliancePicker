@@ -37,6 +37,10 @@ internal class PlayerUpdatePatch
 		{
 			NativeMenu.Build();
 		}
+		if (InputBlocker.IsBlocking)
+		{
+			return;
+		}
 		if (Input.GetKeyDown(KeyCode.Home))
 		{
 			if (!NativeMenu.IsDeleterEnabled)
