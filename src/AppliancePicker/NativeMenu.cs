@@ -1,14 +1,44 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
+using HarmonyLib;
+using Kitchen;
 using KitchenData;
 using AppliancePicker.Net;
 using PreferenceSystem;
+using PreferenceSystem.Menus;
 
 namespace AppliancePicker;
 
+/// <summary>
+/// The original mod's pause-menu options. PreferenceSystem keeps every text it is given, so each text added here
+/// is also remembered with the function that produces it; when the game language changes (see SyncLanguage) the
+/// texts are re-translated in place and the menu shows the new language the next time it is drawn.
+/// </summary>
 public static class NativeMenu
 {
+	/// <summary>A text in the built menu and the function that gives it in the current language.</summary>
+	private sealed class TrackedText
+	{
+		public Action Apply;
+
+		public Func<bool> IsCurrent;
+	}
+
+	private static readonly List<TrackedText> Tracked = new List<TrackedText>();
+
+	private static Locale _textsLocale;
+
+	private static readonly FieldInfo ElementsField = typeof(PreferenceSystemManager).GetField("_elements", BindingFlags.Instance | BindingFlags.NonPublic);
+
+	private static readonly FieldInfo TopLevelKeyField = typeof(PreferenceSystemManager).GetField("_topLevelTypeKey", BindingFlags.Instance | BindingFlags.NonPublic);
+
+	private static readonly FieldInfo RegisteredMenusField = typeof(PreferenceSystemMenu<MenuAction>).GetField("RegisteredMenus", BindingFlags.Static | BindingFlags.NonPublic);
+
+	/// <summary>Texts that could not be tracked (PreferenceSystem internals changed); they stay in the language the menu was built in.</summary>
+	internal static int UntrackedTexts { get; private set; }
 	private const string DeleterEnabledKey = "deleterEnabled";
 
 	private const string RefundEnabledKey = "deleterRefund";
@@ -52,20 +82,21 @@ public static class NativeMenu
 		{
 			return;
 		}
-		if (!ApplianceRegistry.IsReady)
-		{
-			ApplianceRegistry.Build();
-		}
+		ApplianceRegistry.EnsureCurrent();
 		if (ApplianceRegistry.IsReady)
 		{
+			Tracked.Clear();
+			UntrackedTexts = 0;
+			_textsLocale = Localisation.CurrentLocale;
 			_prefManager = new PreferenceSystemManager("dory.plateup.appliancepicker", L10n.T("Dory's Appliance Picker"));
-			_prefManager.AddLabel(L10n.T("Dory's Appliance Picker"));
-			_prefManager.AddSubmenu(L10n.T("View Mode"), "AppliancePickerViewMode").AddOption("pickerViewMode", "Default", new string[2] { "Default", "Alphabetical" }, new string[2]
+			Label(() => L10n.T("Dory's Appliance Picker"));
+			Submenu(() => L10n.T("View Mode"), "AppliancePickerViewMode");
+			Option("pickerViewMode", "Default", new string[2] { "Default", "Alphabetical" }, () => new string[2]
 			{
 				L10n.T("Default (Categories)"),
 				L10n.T("Alphabetical")
-			}).AddSpacer()
-				.SubmenuDone();
+			});
+			_prefManager.AddSpacer().SubmenuDone();
 			_prefManager.AddConditionalBlocker(() => _prefManager.Get<string>("pickerViewMode") == "Default");
 			BuildPageSizeVariants(BuildAlphabeticalRanges, "Alpha");
 			_prefManager.ConditionalBlockerDone();
@@ -73,38 +104,193 @@ public static class NativeMenu
 			BuildPageSizeVariants(BuildDefaultCategories, "Tag");
 			_prefManager.ConditionalBlockerDone();
 			_prefManager.AddSpacer();
-			_prefManager.AddSubmenu(L10n.T("Dev Options"), "AppliancePickerDevOptions");
-			_prefManager.AddLabel(L10n.T("Appliance Picker"));
-			_prefManager.AddInfo(L10n.T("Number of appliances shown per page in the picker's category lists."));
-			_prefManager.AddOption("pickerPageSize", 10, new int[2] { 10, 15 }, new string[2]
+			Submenu(() => L10n.T("Dev Options"), "AppliancePickerDevOptions");
+			Label(() => L10n.T("Appliance Picker"));
+			Info(() => L10n.T("Number of appliances shown per page in the picker's category lists."));
+			Option("pickerPageSize", 10, new int[2] { 10, 15 }, () => new string[2]
 			{
 				L10n.T("Small (10)"),
 				L10n.T("Large (15)")
 			});
-			_prefManager.AddInfo(L10n.T("Whether spawned appliances arrive free, or with their real purchase cost."));
-			_prefManager.AddOption("spawnAtOriginalPrice", initialValue: false, new bool[2] { false, true }, new string[2]
+			Info(() => L10n.T("Whether spawned appliances arrive free, or with their real purchase cost."));
+			Option("spawnAtOriginalPrice", false, new bool[2] { false, true }, () => new string[2]
 			{
 				L10n.T("Free"),
 				L10n.T("Original Price")
 			});
 			_prefManager.AddSpacer();
-			_prefManager.AddLabel(L10n.T("Appliance Deleter"));
-			_prefManager.AddOption("deleterEnabled", initialValue: false, new bool[2] { false, true }, new string[2]
+			Label(() => L10n.T("Appliance Deleter"));
+			Option("deleterEnabled", false, new bool[2] { false, true }, () => new string[2]
 			{
 				L10n.T("Disabled"),
 				L10n.T("Enabled")
 			});
-			_prefManager.AddOption("deleterRefund", initialValue: true, new bool[2] { false, true }, new string[2]
+			Option("deleterRefund", true, new bool[2] { false, true }, () => new string[2]
 			{
 				L10n.T("No Refund"),
 				L10n.T("Refund Purchase Cost")
 			});
-			_prefManager.AddInfo(L10n.T("Home = drop a 3x3 clear zone at your position. Delete = remove everything inside it."));
+			Info(() => L10n.T("Home = drop a 3x3 clear zone at your position. Delete = remove everything inside it."));
 			_prefManager.AddSpacer();
 			_prefManager.SubmenuDone();
 			_prefManager.RegisterMenu(PreferenceSystemManager.MenuType.PauseMenu);
+			TrackMenuName(() => L10n.T("Dory's Appliance Picker"));
 			IsBuilt = true;
 		}
+	}
+
+	/// <summary>
+	/// Re-translates the built menu when the game language changed (called every frame and right after
+	/// GameData.ReLocalise; does nothing while the language is unchanged).
+	/// </summary>
+	public static void SyncLanguage()
+	{
+		if (!IsBuilt || _textsLocale == Localisation.CurrentLocale)
+		{
+			return;
+		}
+		_textsLocale = Localisation.CurrentLocale;
+		foreach (TrackedText text in Tracked)
+		{
+			try
+			{
+				text.Apply();
+			}
+			catch (Exception ex)
+			{
+				UnityEngine.Debug.LogWarning("[Dory's Appliance Picker] Pause menu text not updated: " + ex.Message);
+			}
+		}
+	}
+
+	/// <summary>Tracked menu texts that are not in the current language (self-test: 0 after a language change).</summary>
+	internal static int StaleTexts()
+	{
+		return Tracked.Count((TrackedText t) => !t.IsCurrent());
+	}
+
+	internal static int TrackedTexts => Tracked.Count;
+
+	private static void Label(Func<string> text)
+	{
+		_prefManager.AddLabel(text());
+		TrackText(0, "Text", text);
+	}
+
+	private static void Info(Func<string> text)
+	{
+		_prefManager.AddInfo(text());
+		TrackText(0, "Text", text);
+	}
+
+	private static void Submenu(Func<string> text, string key)
+	{
+		_prefManager.AddSubmenu(text(), key);
+		// The submenu's button sits in the parent list, one level below the new (empty) submenu list.
+		TrackText(1, "ButtonText", text);
+	}
+
+	private static void Button(Func<string> text, Action<int> onActivate, int arg)
+	{
+		_prefManager.AddButton(text(), onActivate, closeOnPress: false, arg, 1f, 0f);
+		TrackText(0, "ButtonText", text);
+	}
+
+	private static void Option<T>(string key, T initialValue, T[] values, Func<string[]> strings)
+	{
+		_prefManager.AddOption(key, initialValue, values, strings());
+		object data = LastElement(0);
+		List<string> list = data?.GetType().GetField("Strings", BindingFlags.Instance | BindingFlags.Public)?.GetValue(data) as List<string>;
+		if (list == null)
+		{
+			UntrackedTexts++;
+			return;
+		}
+		// The option keeps this list and reads it every time the menu is drawn; update its contents in place.
+		Tracked.Add(new TrackedText
+		{
+			Apply = delegate
+			{
+				string[] now = strings();
+				if (now.Length == list.Count)
+				{
+					list.Clear();
+					list.AddRange(now);
+				}
+			},
+			IsCurrent = () => list.SequenceEqual(strings())
+		});
+	}
+
+	/// <summary>The data of the element added last to the list <paramref name="depth" /> levels below the top of the builder's stack.</summary>
+	private static object LastElement(int depth)
+	{
+		try
+		{
+			if (!(ElementsField?.GetValue(_prefManager) is IEnumerable stack))
+			{
+				return null;
+			}
+			if (!(stack.Cast<object>().ElementAtOrDefault(depth) is IList list) || list.Count == 0)
+			{
+				return null;
+			}
+			object tuple = list[list.Count - 1];
+			return tuple?.GetType().GetField("Item2")?.GetValue(tuple);
+		}
+		catch (Exception)
+		{
+			return null;
+		}
+	}
+
+	/// <summary>
+	/// Element data are boxed readonly structs; setting the field on the box changes what the menu draws, because
+	/// the menu unboxes a fresh copy every time it is drawn.
+	/// </summary>
+	private static void TrackText(int depth, string fieldName, Func<string> text)
+	{
+		object data = LastElement(depth);
+		FieldInfo field = data?.GetType().GetField(fieldName, BindingFlags.Instance | BindingFlags.Public);
+		if (field == null || field.FieldType != typeof(string))
+		{
+			UntrackedTexts++;
+			return;
+		}
+		Tracked.Add(new TrackedText
+		{
+			Apply = delegate
+			{
+				field.SetValue(data, text());
+			},
+			IsCurrent = () => (string)field.GetValue(data) == text()
+		});
+	}
+
+	/// <summary>The menu's name in the pause menu's mod list.</summary>
+	private static void TrackMenuName(Func<string> text)
+	{
+		Type topKey = TopLevelKeyField?.GetValue(_prefManager) as Type;
+		IDictionary menus = RegisteredMenusField?.GetValue(null) as IDictionary;
+		if (topKey == null || menus == null)
+		{
+			UntrackedTexts++;
+			return;
+		}
+		object key = (topKey, typeof(MenuAction));
+		if (!menus.Contains(key))
+		{
+			UntrackedTexts++;
+			return;
+		}
+		Tracked.Add(new TrackedText
+		{
+			Apply = delegate
+			{
+				menus[key] = text();
+			},
+			IsCurrent = () => (string)menus[key] == text()
+		});
 	}
 
 	private static void BuildPageSizeVariants(Action<int, string> builder, string keySuffix)
@@ -124,7 +310,8 @@ public static class NativeMenu
 			List<PickerEntry> list = ApplianceRegistry.Entries.Where((PickerEntry e) => e.CategoryKey == category.Key).ToList();
 			if (list.Count > 0)
 			{
-				AddCategorySubmenu(category.Label, "Cat_" + category.Key.Replace(":", "_") + "_" + keySuffix, list, pageSize);
+				string categoryKey = category.Key;
+				AddCategorySubmenu(() => PickerCategories.Label(categoryKey), "Cat_" + category.Key.Replace(":", "_") + "_" + keySuffix, list, pageSize);
 			}
 		}
 	}
@@ -144,7 +331,7 @@ public static class NativeMenu
 				select e).ToList();
 			if (list.Count != 0)
 			{
-				AddCategorySubmenu(item, "Range_" + from + to + "_" + keySuffix, list, pageSize, showAssetName: true);
+				AddCategorySubmenu(() => item, "Range_" + from + to + "_" + keySuffix, list, pageSize, showAssetName: true);
 			}
 		}
 		List<PickerEntry> list2 = (from e in ApplianceRegistry.Entries
@@ -153,7 +340,7 @@ public static class NativeMenu
 			select e).ToList();
 		if (list2.Count > 0)
 		{
-			AddCategorySubmenu(L10n.T("0-9 / Symbols"), "AlphaOther_" + keySuffix, list2, pageSize, showAssetName: true);
+			AddCategorySubmenu(() => L10n.T("0-9 / Symbols"), "AlphaOther_" + keySuffix, list2, pageSize, showAssetName: true);
 		}
 	}
 
@@ -173,32 +360,40 @@ public static class NativeMenu
 		return char.ToUpperInvariant(name.TrimStart()[0]);
 	}
 
-	private static void AddCategorySubmenu(string label, string key, List<PickerEntry> entries, int pageSize, bool showAssetName = false)
+	private static void AddCategorySubmenu(Func<string> label, string key, List<PickerEntry> entries, int pageSize, bool showAssetName = false)
 	{
-		_prefManager.AddSubmenu(label, "AppliancePicker_" + key).AddPageSelector(pageSize);
+		Submenu(label, "AppliancePicker_" + key);
+		_prefManager.AddPageSelector(pageSize);
 		foreach (PickerEntry entry in entries)
 		{
 			_prefManager.StartPagedItem();
-			_prefManager.AddButton(ButtonLabel(entry, showAssetName), OnApplianceClicked, closeOnPress: false, entry.Id, 1f, 0f);
+			Button(() => ButtonLabel(entry, showAssetName), OnApplianceClicked, entry.Id);
 			_prefManager.PagedItemDone();
 		}
 		_prefManager.AddSpacer().SubmenuDone();
 	}
 
 	/// <summary>
-	/// The in-game name in the current language. In the A–Z view, where lists are grouped by the
-	/// asset name's first letter, a translated name also shows that asset name so the grouping makes sense.
+	/// The in-game name in the current language (with a qualifier where several items share a name). In the A–Z
+	/// view, where lists are grouped by the asset name's first letter, a name that differs from the asset name
+	/// shows that asset name instead, so the grouping makes sense and same-named items differ.
 	/// </summary>
 	private static string ButtonLabel(PickerEntry entry, bool showAssetName)
 	{
-		string displayName = ApplianceRegistry.GetDisplayName(entry);
-		string name = SortName(entry);
-		if (!showAssetName || displayName == name)
+		if (!showAssetName)
 		{
-			return displayName;
+			return ApplianceRegistry.GetDisplayName(entry);
 		}
+		string displayName = ApplianceRegistry.GetBaseDisplayName(entry);
+		string name = SortName(entry);
+		if (displayName == name)
+		{
+			return ApplianceRegistry.GetDisplayName(entry);
+		}
+
 		return displayName + " (" + name + ")";
 	}
+
 
 	private static void OnApplianceClicked(int id)
 	{
@@ -219,5 +414,23 @@ public static class NativeMenu
 	internal static void SetSpawnAtOriginalPrice(bool value)
 	{
 		_prefManager?.Set("spawnAtOriginalPrice", value);
+	}
+}
+
+/// <summary>The game language was changed in the options: re-translate the pause menu right away.</summary>
+[HarmonyPatch(typeof(GameData), nameof(GameData.ReLocalise))]
+internal static class ReLocalisePatch
+{
+	[HarmonyPostfix]
+	private static void Postfix()
+	{
+		try
+		{
+			NativeMenu.SyncLanguage();
+		}
+		catch (Exception ex)
+		{
+			UnityEngine.Debug.LogWarning("[Dory's Appliance Picker] " + ex.Message);
+		}
 	}
 }

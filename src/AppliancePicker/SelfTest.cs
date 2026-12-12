@@ -213,7 +213,12 @@ public class SelfTest : MonoBehaviour
 			{
 				_gui.TestClose();
 				Check("window closes", !ApplianceGUI.IsOpen && !_gui.RootObject.activeSelf);
+				int version = ApplianceRegistry.Version;
+				_gui.TestOpen();
+				Check("reopening keeps the catalog (no rebuild)", ApplianceRegistry.Version == version && ApplianceRegistry.IsCurrent, version + " -> " + ApplianceRegistry.Version);
+				_gui.TestClose();
 			});
+
 		}
 		yield return RestaurantChecks();
 		Finish();
@@ -349,10 +354,11 @@ public class SelfTest : MonoBehaviour
 		{
 			List<DetailRow> rows = ApplianceDetails.GetRows(hob, originalPrice: true);
 			Info("tooltip Hob: " + RowsText(hob, originalPrice: true));
-			Check("tooltip Hob: title + description", rows[0].Kind == DetailKind.Title && rows[0].Body == hob.Appliance.Name && rows[1].Kind == DetailKind.Description && rows[1].Body.Length > 0);
+			Check("tooltip Hob: title + description", rows[0].Kind == DetailKind.Title && rows[0].Body == ApplianceRegistry.GetDisplayName(hob) && rows[1].Kind == DetailKind.Description && rows[1].Body.Length > 0);
 			Check("tooltip Hob: cook tag", rows.Any((DetailRow r) => r.Kind == DetailKind.Tag && r.Body.ToLowerInvariant().Contains("cook")), "tags=" + string.Join(";", hob.Appliance.Tags.ToArray()));
 			Check("tooltip Hob: upgradable tag", rows.Any((DetailRow r) => r.Kind == DetailKind.Tag && r.Body == gl["Upgradable"]));
 			Check("tooltip Hob: price row", rows.Any((DetailRow r) => r.Kind == DetailKind.Price && r.Body.Contains(hob.Appliance.PurchaseCost.ToString())));
+			Check("tooltip Hob: price formatted like the card", rows.Any((DetailRow r) => r.Kind == DetailKind.Price && r.Body.Contains(ApplianceDetails.FormatPrice(hob.Appliance.PurchaseCost))) && ApplianceGUI.PriceLabel(hob, originalPrice: true) == ApplianceDetails.FormatPrice(hob.Appliance.PurchaseCost), RowsText(hob, originalPrice: true));
 		}
 		else
 		{
@@ -363,7 +369,7 @@ public class SelfTest : MonoBehaviour
 		{
 			List<DetailRow> rows2 = ApplianceDetails.GetRows(belt, originalPrice: false);
 			Info("tooltip Conveyor: " + RowsText(belt, originalPrice: false));
-			Check("tooltip Conveyor: title + description", rows2[0].Body == belt.Appliance.Name && rows2[1].Body == belt.Appliance.Description && belt.Appliance.Description.Length > 0);
+			Check("tooltip Conveyor: title + description", rows2[0].Body == ApplianceRegistry.GetDisplayName(belt) && rows2[1].Body == belt.Appliance.Description && belt.Appliance.Description.Length > 0);
 		}
 		else
 		{
@@ -481,7 +487,7 @@ public class SelfTest : MonoBehaviour
 		ApplianceGUI.Card hob = _gui.Cards.FirstOrDefault((ApplianceGUI.Card c) => c.Entry.Appliance != null && ApplianceRegistry.AssetName(c.Entry.Appliance) == "Hob");
 		ApplianceGUI.Card decor = _gui.Cards.FirstOrDefault((ApplianceGUI.Card c) => c.Entry.IsDecor);
 		Check("original price: every card has a price label", _gui.Cards.All((ApplianceGUI.Card c) => c.PriceTag.activeSelf && c.Price.text.Length > 0));
-		Check("original price: Hob shows its price", hob != null && hob.Price.text == "$" + hob.Entry.Appliance.PurchaseCost, (hob == null) ? "no card" : hob.Price.text);
+		Check("original price: Hob shows its price", hob != null && hob.Price.text == ApplianceDetails.FormatPrice(hob.Entry.Appliance.PurchaseCost) && hob.Price.text.Contains(hob.Entry.Appliance.PurchaseCost.ToString()), (hob == null) ? "no card" : hob.Price.text);
 		Check("original price: wallpaper/floor shows free", decor != null && decor.Price.text == L10n.T("Free"), (decor == null) ? "no card" : decor.Price.text);
 		NativeMenu.SetSpawnAtOriginalPrice(value: false);
 		_gui.TestRefreshPrice();
@@ -516,6 +522,15 @@ public class SelfTest : MonoBehaviour
 				string[] expected2 = new string[7] { "All", "Favourites", "Ingredients", "Kitchen", "Automation", "Dining", "Research" };
 				Check("English sidebar names", labels.Take(7).SequenceEqual(expected2) && labels[labels.Count - 2] == "Other Decorations" && labels[labels.Count - 1] == "Beautify", string.Join(",", labels.ToArray()));
 			}
+			List<string> clashes = (from e in ApplianceRegistry.Entries
+				group e by ApplianceRegistry.GetDisplayName(e) into g
+				where g.Count() > 1
+				select g.Key).ToList();
+			Check("card names unique (" + tag + ")", clashes.Count == 0, string.Join(", ", clashes.ToArray()));
+			Info("qualified names " + tag + ": " + string.Join(", ", (from e in ApplianceRegistry.Entries
+				where ApplianceRegistry.GetDisplayName(e) != ApplianceRegistry.GetBaseDisplayName(e)
+				select ApplianceRegistry.GetDisplayName(e)).ToArray()));
+			Check("pause menu follows the language (" + tag + ")", NativeMenu.TrackedTexts > 0 && NativeMenu.UntrackedTexts == 0 && NativeMenu.StaleTexts() == 0, "tracked=" + NativeMenu.TrackedTexts + " untracked=" + NativeMenu.UntrackedTexts + " stale=" + NativeMenu.StaleTexts());
 			_gui.TestSelect("All");
 		});
 		float until = Time.realtimeSinceStartup + 25f;
@@ -530,7 +545,8 @@ public class SelfTest : MonoBehaviour
 			_gui.TestHover(hob, new Vector2((float)Screen.width * 0.42f, (float)Screen.height * 0.7f));
 			string text = _gui.TooltipText;
 			Info("hover card " + tag + " (TMP=" + _gui.TooltipUsesTextMeshPro + "): " + RichText.Plain(text, tag == "zh").Replace("\n", " / "));
-			Check("hover card shown (" + tag + ")", text.Contains(hob.Appliance.Name) && text.Length > hob.Appliance.Name.Length + 10);
+			string hobName = ApplianceRegistry.GetDisplayName(hob);
+			Check("hover card shown (" + tag + ")", text.Contains(hobName) && text.Length > hobName.Length + 10);
 		});
 		yield return null;
 		yield return Capture(tag + "_all_hover");

@@ -107,6 +107,28 @@ public static class Program
 			Check("count " + e.Key, n == e.Value, n + " (expected " + e.Value + ")");
 		}
 		Check("only known categories", categories.Keys.All(expected.ContainsKey), string.Join(",", categories.Keys));
+		foreach (bool chinese in new[] { true, false })
+		{
+			List<NameCandidate> names = all.Where((x) => CatalogRules.IsVisible(x.facts)).Select((x) => new NameCandidate
+			{
+				Id = x.facts.Id,
+				Display = chinese && !string.IsNullOrWhiteSpace(x.zh) ? x.zh : x.facts.EnglishName,
+				English = x.facts.EnglishName,
+				Asset = x.facts.AssetName.StartsWith("Source - ") ? x.facts.AssetName.Substring(9) : x.facts.AssetName
+			}).ToList();
+			string lang = chinese ? "zh" : "en";
+			int before = names.GroupBy((NameCandidate n) => n.Display.Trim()).Count((IGrouping<string, NameCandidate> g) => g.Count() > 1);
+			Dictionary<int, string> labels = NameDisambiguator.Labels(names);
+			List<string> clashes = labels.Values.GroupBy((string v) => v).Where((IGrouping<string, string> g) => g.Count() > 1).Select((IGrouping<string, string> g) => g.Key).ToList();
+			Check("names unique after disambiguation (" + lang + ")", clashes.Count == 0 && labels.Count == names.Count, string.Join(", ", clashes));
+			Console.WriteLine("INFO " + lang + ": " + before + " shared names -> " + string.Join(", ", names.Where((NameCandidate n) => labels[n.Id] != n.Display.Trim()).Select((NameCandidate n) => labels[n.Id])));
+			if (chinese)
+			{
+				int strawberry = idOf.TryGetValue("Source - Strawberry", out var s) ? s : 0;
+				int corn = idOf.TryGetValue("Source - Corn", out var c) ? c : 0;
+				Check("Strawberry crate no longer looks like Corn (zh)", labels.ContainsKey(strawberry) && labels.ContainsKey(corn) && labels[strawberry] != labels[corn], (labels.TryGetValue(strawberry, out var ls) ? ls : "?") + " / " + (labels.TryGetValue(corn, out var lc) ? lc : "?"));
+			}
+		}
 		Expect(all, "Hob", "Kitchen");
 		Expect(all, "Belt", "Automation");
 		Expect(all, "Painting", "OtherDecor");
@@ -216,7 +238,21 @@ public static class Program
 		};
 		string plain = RichText.Plain(RichText.Compose(rows, textMeshPro: false, chinese: false), chinese: false);
 		Check("compose (UI text)", plain.Contains("Hob") && plain.Contains("• 1x [Cook]") && plain.Contains("[Range] Room") && plain.Contains("Price: 20"), plain.Replace("\n", " / "));
+		Dictionary<int, string> dl = NameDisambiguator.Labels(new[]
+		{
+			new NameCandidate { Id = 1, Display = "托盘架", English = "Cookie Tray", Asset = "Cookie Tray" },
+			new NameCandidate { Id = 2, Display = "托盘架", English = "Cupcake Tray", Asset = "Cupcake Tray" },
+			new NameCandidate { Id = 3, Display = "锅", English = "Pot", Asset = "Pot" },
+			new NameCandidate { Id = 4, Display = "Neon Sign", English = "Neon Sign", Asset = "Neon Sign" },
+			new NameCandidate { Id = 5, Display = "Neon Sign", English = "Neon Sign", Asset = "Neon Sign - Coffee" },
+			new NameCandidate { Id = 6, Display = "Rug", English = "Rug", Asset = "Rug" },
+			new NameCandidate { Id = 7, Display = "Rug", English = "Rug", Asset = "Rug" }
+		});
+		Check("disambiguate: English qualifier", dl[1] == "托盘架 (Cookie Tray)" && dl[2] == "托盘架 (Cupcake Tray)" && dl[3] == "锅", string.Join(" | ", dl.Values));
+		Check("disambiguate: asset qualifier, plain when equal", dl[4] == "Neon Sign" && dl[5] == "Neon Sign (Neon Sign - Coffee)", dl[4] + " | " + dl[5]);
+		Check("disambiguate: ID as last resort", dl[6] == "Rug (#6)" && dl[7] == "Rug (#7)", dl[6] + " | " + dl[7]);
 		string tmp = RichText.Compose(rows, textMeshPro: true, chinese: false);
+
 		Check("compose (TMP keeps sprites)", tmp.Contains("<sprite name=\"cook\">"));
 	}
 }

@@ -153,14 +153,14 @@ public class PickerChannelView : ResponsiveObjectView<AchievementDistributionVie
 	{
 		base.Initialise();
 		_initialised = true;
-		Current = this;
+		SetCurrent(this);
 	}
 
 	public override void Remove()
 	{
 		if (Current == this)
 		{
-			Current = null;
+			SetCurrent(null);
 		}
 		base.Remove();
 	}
@@ -169,10 +169,24 @@ public class PickerChannelView : ResponsiveObjectView<AchievementDistributionVie
 	{
 		if (Current == this)
 		{
-			Current = null;
+			SetCurrent(null);
 		}
 		base.OnDestroy();
 	}
+
+	/// <summary>
+	/// Requests queued for one channel never leak into the next (a new game, a reconnect): the outbox is
+	/// emptied whenever the current channel changes.
+	/// </summary>
+	private static void SetCurrent(PickerChannelView view)
+	{
+		if (Current != view)
+		{
+			Outbox.Clear();
+		}
+		Current = view;
+	}
+
 
 	public override bool HasStateUpdate(out IResponseData state)
 	{

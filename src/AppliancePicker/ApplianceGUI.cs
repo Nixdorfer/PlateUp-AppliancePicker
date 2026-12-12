@@ -153,6 +153,22 @@ public class ApplianceGUI : MonoBehaviour
 
 	private Locale _builtForLocale;
 
+	/// <summary>ApplianceRegistry.Version the cards were made from (-1: none).</summary>
+	private int _cardsVersion = -1;
+
+	// Inputs of the last status line, so the text is only rebuilt when one of them changes.
+	private string _statusShownMessage;
+
+	private string _statusShownQuery;
+
+	private int _statusShownVisible = -1;
+
+	private int _statusShownTotal = -1;
+
+	private bool _statusShownReady;
+
+	private Locale _statusShownLocale;
+
 	private bool _savedCursorVisible;
 
 	private CursorLockMode _savedCursorLock;
@@ -205,6 +221,7 @@ public class ApplianceGUI : MonoBehaviour
 		try
 		{
 			InputBlocker.Ensure();
+			NativeMenu.SyncLanguage();
 			if (Input.GetKeyDown(KeyCode.F6))
 			{
 				SetOpen(!Main.ShowMenu);
@@ -251,7 +268,7 @@ public class ApplianceGUI : MonoBehaviour
 
 	private void Open()
 	{
-		ApplianceRegistry.Build();
+		ApplianceRegistry.EnsureCurrent();
 		EnsureBuilt();
 		EnsureEventSystem();
 		_savedCursorVisible = Cursor.visible;
@@ -277,9 +294,10 @@ public class ApplianceGUI : MonoBehaviour
 		{
 			BuildWindow();
 		}
-		if (ApplianceRegistry.IsReady && !_cards.Select((Card c) => c.Entry.Id).SequenceEqual(ApplianceRegistry.Entries.Select((PickerEntry e) => e.Id)))
+		if (ApplianceRegistry.IsReady && _cardsVersion != ApplianceRegistry.Version)
 		{
 			BuildCards();
+			_cardsVersion = ApplianceRegistry.Version;
 		}
 	}
 
@@ -291,6 +309,8 @@ public class ApplianceGUI : MonoBehaviour
 		}
 		_root = null;
 		_cards.Clear();
+		_cardsVersion = -1;
+		_statusShownMessage = null;
 		_side.Clear();
 		_pictureQueue.Clear();
 		_hovered = null;
@@ -301,7 +321,7 @@ public class ApplianceGUI : MonoBehaviour
 	{
 		string query = (_search != null) ? _search.text : "";
 		DestroyWindow();
-		ApplianceRegistry.Build();
+		ApplianceRegistry.EnsureCurrent();
 		EnsureBuilt();
 		_root.SetActive(value: true);
 		_search.text = query;
@@ -631,11 +651,7 @@ public class ApplianceGUI : MonoBehaviour
 		{
 			return "";
 		}
-		if (entry.Appliance == null || entry.Appliance.PurchaseCost <= 0)
-		{
-			return L10n.T("Free");
-		}
-		return "$" + entry.Appliance.PurchaseCost;
+		return ApplianceDetails.FormatPrice((entry.Appliance != null) ? entry.Appliance.PurchaseCost : 0);
 	}
 
 	private static void UpdateCardPrice(Card card, bool originalPrice)
@@ -653,7 +669,7 @@ public class ApplianceGUI : MonoBehaviour
 		switch (SpawnService.Spawn(entry, originalPrice, out error))
 		{
 		case SpawnService.Outcome.Spawned:
-			ShowStatus((originalPrice && entry.Appliance != null) ? L10n.F("Spawned: {0} (price {1})", name, entry.Appliance.PurchaseCost) : L10n.F("Spawned: {0} (free)", name));
+			ShowStatus((originalPrice && entry.Appliance != null) ? L10n.F("Spawned: {0} (price {1})", name, ApplianceDetails.FormatPrice(entry.Appliance.PurchaseCost)) : L10n.F("Spawned: {0} (free)", name));
 			break;
 		case SpawnService.Outcome.Requested:
 			ShowStatus(L10n.F("Asked the host to spawn {0}…", name));
@@ -765,20 +781,37 @@ public class ApplianceGUI : MonoBehaviour
 		_statusUntil = Time.unscaledTime + 4f;
 	}
 
+	/// <summary>Updates the status line; the text is only rebuilt (and allocated) when something in it changed.</summary>
 	private void UpdateStatus()
 	{
-		if (!ApplianceRegistry.IsReady)
+		bool ready = ApplianceRegistry.IsReady;
+		string message = ((Time.unscaledTime < _statusUntil) ? _statusMessage : null) ?? "";
+		int total = ready ? ApplianceRegistry.Entries.Count : 0;
+		Locale locale = Localisation.CurrentLocale;
+		if (_statusShownMessage != null && ready == _statusShownReady && message == _statusShownMessage && _query == _statusShownQuery
+ && _visibleCount == _statusShownVisible && total == _statusShownTotal && locale == _statusShownLocale)
+		{
+			return;
+		}
+		_statusShownMessage = message;
+		_statusShownReady = ready;
+		_statusShownQuery = _query;
+		_statusShownVisible = _visibleCount;
+		_statusShownTotal = total;
+		_statusShownLocale = locale;
+		if (!ready)
 		{
 			_status.text = L10n.T("Appliance list not loaded yet") + (string.IsNullOrEmpty(ApplianceRegistry.LastError) ? "" : (": " + ApplianceRegistry.LastError));
 			return;
 		}
 		string text = ((_query.Length > 0) ? L10n.F("{0} results for \"{1}\"", _visibleCount, _query) : L10n.F("Showing {0} / {1} items", _visibleCount, ApplianceRegistry.Entries.Count));
 		text = text + "   ·   " + L10n.T("Click a blueprint to spawn · ☆ favourite · F6 / Esc to close");
-		if (Time.unscaledTime < _statusUntil)
+		if (message.Length > 0)
 		{
-			text = _statusMessage + "      " + text;
+			text = message + "      " + text;
 		}
 		_status.text = text;
+
 	}
 
 	/// <summary>

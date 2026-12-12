@@ -55,6 +55,32 @@ public static class ApplianceRegistry
 
 	public static bool IsReady { get; private set; } = false;
 
+	/// <summary>Goes up by one with every successful Build (the window rebuilds its cards when it changes).</summary>
+	public static int Version { get; private set; }
+
+	private static GameData _builtFrom;
+
+	private static int _builtObjectCount;
+
+	/// <summary>True when the catalog was built from the current game data (it only changes when the game data does).</summary>
+	public static bool IsCurrent
+	{
+		get
+		{
+			GameData data = GameData.Main;
+			return IsReady && data != null && data == _builtFrom && (data.Objects?.Count ?? 0) == _builtObjectCount;
+		}
+	}
+
+	/// <summary>Builds the catalog unless it is already built from the current game data.</summary>
+	public static void EnsureCurrent()
+	{
+		if (!IsCurrent)
+		{
+			Build();
+		}
+	}
+
 	public static string LastError { get; private set; } = "";
 
 	private static readonly Dictionary<int, PickerEntry> _byId = new Dictionary<int, PickerEntry>();
@@ -98,6 +124,12 @@ public static class ApplianceRegistry
 
 	private static readonly Dictionary<int, string> _searchKeys = new Dictionary<int, string>();
 
+	private static Locale _searchKeysLocale;
+
+	private static Dictionary<int, string> _labels;
+
+	private static Locale _labelsLocale;
+
 	/// <summary>Name as the game itself shows it in the current language (falls back to English, then the asset name).</summary>
 	public static string GetDisplayName(Appliance appliance)
 	{
@@ -109,7 +141,33 @@ public static class ApplianceRegistry
 		return GetLocalisedName(appliance, Locale.English);
 	}
 
+	/// <summary>
+	/// Card name in the current language. Where the game gives several visible items the same name, a qualifier
+	/// (English or asset name) is added so they can be told apart; see NameDisambiguator.
+	/// </summary>
 	public static string GetDisplayName(PickerEntry entry)
+	{
+		Locale locale = Localisation.CurrentLocale;
+		if (_labels == null || _labelsLocale != locale)
+		{
+			_labels = NameDisambiguator.Labels(Entries.Select((PickerEntry e) => new NameCandidate
+			{
+				Id = e.Id,
+				Display = GetBaseDisplayName(e),
+				English = (e.Decor != null) ? DecorNames.Display(AssetName(e.Decor), e.IsFloor, chinese: false) : GetEnglishName(e.Appliance),
+				Asset = (e.Decor != null) ? AssetName(e.Decor) : GetName(e.Appliance)
+			}));
+			_labelsLocale = locale;
+		}
+		if (_labels.TryGetValue(entry.Id, out var label))
+		{
+			return label;
+		}
+		return GetBaseDisplayName(entry);
+	}
+
+	/// <summary>The game's own name in the current language, without the qualifier for duplicate names.</summary>
+	public static string GetBaseDisplayName(PickerEntry entry)
 	{
 		if (entry.Decor != null)
 		{
@@ -167,6 +225,11 @@ public static class ApplianceRegistry
 		if (string.IsNullOrEmpty(query))
 		{
 			return true;
+		}
+		if (_searchKeysLocale != Localisation.CurrentLocale)
+		{
+			_searchKeys.Clear();
+			_searchKeysLocale = Localisation.CurrentLocale;
 		}
 		if (!_searchKeys.TryGetValue(entry.Id, out var key))
 		{
@@ -364,6 +427,7 @@ public static class ApplianceRegistry
 	{
 		IsReady = false;
 		_searchKeys.Clear();
+		_labels = null;
 		LastError = "";
 		try
 		{
@@ -421,6 +485,8 @@ public static class ApplianceRegistry
 				});
 			}
 			All = visible;
+			_builtFrom = data;
+			_builtObjectCount = data.Objects?.Count ?? 0;
 			Decors = decors;
 			Entries = entries;
 			Hidden = hidden;
@@ -438,5 +504,6 @@ public static class ApplianceRegistry
 			return;
 		}
 		IsReady = true;
+		Version++;
 	}
 }

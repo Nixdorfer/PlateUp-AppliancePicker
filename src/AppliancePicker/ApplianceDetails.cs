@@ -27,7 +27,7 @@ public static class ApplianceDetails
 		}
 		Appliance a = entry.Appliance;
 		GlobalLocalisation gl = GameData.Main?.GlobalLocalisation;
-		rows.Add(DetailRow.Of(DetailKind.Title, (string.IsNullOrEmpty(a.Name) || a.Name == "Appliance") ? ApplianceRegistry.GetDisplayName(a) : a.Name));
+		rows.Add(DetailRow.Of(DetailKind.Title, ApplianceRegistry.GetDisplayName(entry)));
 		rows.Add(DetailRow.Of(DetailKind.Description, a.Description));
 		if (a.Properties != null)
 		{
@@ -78,9 +78,16 @@ public static class ApplianceDetails
 		{
 			rows.Add(DetailRow.Of(DetailKind.Tag, Global(gl, "Enchantable")));
 		}
-		rows.Add(DetailRow.Of(DetailKind.Price, originalPrice ? L10n.F("Price: {0}", a.PurchaseCost) : L10n.T("Free")));
+		rows.Add(DetailRow.Of(DetailKind.Price, (originalPrice && a.PurchaseCost > 0) ? L10n.F("Price: {0}", FormatPrice(a.PurchaseCost)) : L10n.T("Free")));
 		return rows;
 	}
+
+	/// <summary>A purchase cost as the picker shows it everywhere (cards, hover card, status line): "$20", or "Free" for 0.</summary>
+	public static string FormatPrice(int cost)
+	{
+		return (cost > 0) ? ("$" + cost) : L10n.T("Free");
+	}
+
 
 	private static string Global(GlobalLocalisation gl, string key)
 	{

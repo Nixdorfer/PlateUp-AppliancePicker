@@ -9,9 +9,23 @@ namespace AppliancePicker;
 [HarmonyPatch(typeof(PlayerView), "Update")]
 internal class PlayerUpdatePatch
 {
-	private static readonly FieldInfo _isMyPlayerField = typeof(PlayerView).GetField("IsMyPlayer", BindingFlags.Instance | BindingFlags.NonPublic);
+	// Field references instead of FieldInfo.GetValue: reading them every frame then allocates nothing (no boxing).
+	private static readonly AccessTools.FieldRef<PlayerView, bool> _isMyPlayer = TryFieldRef<bool>("IsMyPlayer");
 
-	private static readonly FieldInfo _dataField = typeof(PlayerView).GetField("Data", BindingFlags.Instance | BindingFlags.NonPublic);
+	private static readonly AccessTools.FieldRef<PlayerView, PlayerView.ViewData> _data = TryFieldRef<PlayerView.ViewData>("Data");
+
+	private static AccessTools.FieldRef<PlayerView, T> TryFieldRef<T>(string name)
+	{
+		try
+		{
+			return AccessTools.FieldRefAccess<PlayerView, T>(name);
+		}
+		catch (System.Exception ex)
+		{
+			Debug.LogWarning("[Dory's Appliance Picker] PlayerView." + name + " not found: " + ex.Message);
+			return null;
+		}
+	}
 
 	public static Vector3 LocalPlayerPosition { get; private set; }
 
@@ -23,7 +37,7 @@ internal class PlayerUpdatePatch
 
 	private static bool IsMyPlayer(PlayerView view)
 	{
-		return _isMyPlayerField != null && (bool)_isMyPlayerField.GetValue(view);
+		return _isMyPlayer != null && _isMyPlayer(view);
 	}
 
 	[HarmonyPrefix]
@@ -35,10 +49,11 @@ internal class PlayerUpdatePatch
 		}
 		LocalPlayerPosition = __instance.transform.position;
 		HasLocalPlayer = true;
-		if (_dataField != null && _dataField.GetValue(__instance) is PlayerView.ViewData data)
+		if (_data != null)
 		{
-			LocalPlayerId = data.PlayerID;
+			LocalPlayerId = _data(__instance).PlayerID;
 		}
+
 		ApplianceGUI.EnsureInstance();
 		if (!NativeMenu.IsBuilt)
 		{

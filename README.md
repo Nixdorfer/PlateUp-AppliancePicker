@@ -16,20 +16,21 @@ An improved version of **Dory's Appliance Picker** for PlateUp!: a cleaner F6 sp
 | Area / 方面 | Original / 原作 | This version / 本版本 |
 |---|---|---|
 | F6 window / F6 窗口 | Small IMGUI list of names / 很小的 IMGUI 名称列表 | Unity UI window. Header: Free / Original-price toggle, search, close. Sidebar: All, Favourites, categories. Grid: blueprint cards with picture and name<br>Unity UI 窗口。顶栏：免费/原价切换、搜索框、关闭；侧栏：全部、收藏、各分类；网格：带图片和名称的蓝图卡片 |
-| Names / 名称 | Internal asset names (e.g. `Belt`) / 内部资源名（如 `Belt`） | In-game localised names (e.g. Conveyor / 输送器) / 游戏内的本地化名称（如 Conveyor / 输送器） |
+| Names / 名称 | Internal asset names (e.g. `Belt`) / 内部资源名（如 `Belt`） | In-game localised names (e.g. Conveyor / 输送器). Where the game gives several items the same name (e.g. six 「托盘架」, two "Neon Sign", Strawberry crate called 「玉米」 like Corn), the English or asset name is added in brackets, on cards, hover cards and in the pause menu<br>游戏内的本地化名称（如 Conveyor / 输送器）。游戏里同名的物品（如 6 个「托盘架」、2 个 Neon Sign、草莓箱也叫「玉米」）会在括号里加上英文名或资源名，卡片、悬停卡和暂停菜单都一样 |
 | Search / 搜索 | Internal name only / 仅内部名 | Localised, Chinese, English and asset names; while searching only "All" is active<br>本地化名、中文名、英文名、内部名都能搜到；搜索时只有「全部」可用 |
 | Language / 语言 | English | Follows the game's interface language automatically (English, 简体/繁體中文) / 自动跟随游戏界面语言 |
 | Input / 输入 | Clicks and typing also reached the game / 点击和打字会传到游戏里 | Game input is blocked while the window is open, including the closing click/key / 窗口打开时游戏收不到输入，关闭时的那次点击/按键也会被拦截 |
 | Favourites / 收藏 | Lost on restart / 重启后丢失 | Saved across sessions / 重启后保留 |
-| Pause menu / 暂停菜单 | English | Localised; uses the same categories as the F6 window (incl. wallpapers and floors); translated names in the A–Z view also show the asset name<br>已本地化；分类与 F6 窗口相同（含墙纸和地板）；A–Z 视图中译名后附带资源名 |
+| Pause menu / 暂停菜单 | English | Localised and follows language changes right away; uses the same categories as the F6 window (incl. wallpapers and floors); translated names in the A–Z view also show the asset name<br>已本地化，切换游戏语言后立即跟随；分类与 F6 窗口相同（含墙纸和地板）；A–Z 视图中译名后附带资源名 |
 | Categories / 分类 | Shop tags (Cooking, Plumbing, …) plus a catch-all "Other" / 商店标签（烹饪、清洗……）外加一个「其他」 | All · Favourites · Ingredients · Kitchen · Automation · Dining · Research · one entry per decoration series (Exclusive, Affordable, Charming, Formal, Refined …) · Other decorations · Beautify. No "Other" any more<br>全部 · 收藏 · 食材 · 厨房 · 自动化 · 餐厅 · 研究 · 每个装饰系列一项（独家美味、实惠、魅力、庄重、雅致……）· 其他装饰 · 美化。不再有「其他」 |
 | Item list / 物品列表 | Every appliance, incl. unfinished, dev-only and broken objects / 所有家具，包括未完成、开发用和异常物品 | Hidden: items without a name, scenery, plants, test/duplicate objects, items you can never get in a run, and purely cosmetic decorations with no effect (e.g. seasonal event decorations)<br>隐藏：没有名称的、场景物件、植物、测试/重复物件、正常游戏中拿不到的，以及没有任何效果的纯装饰品（例如节日活动装饰） |
 | Wallpapers & floors / 墙纸和地板 | Not available / 不支持 | "Beautify" spawns wallpaper and floor rolls (always free, like in the shop) / 「美化」可生成墙纸和地板（与商店一样始终免费） |
-| Price / 价格 | Only a setting / 只有一个设置项 | In original-price mode every card shows the blueprint's price / 原价模式下每张卡片显示蓝图价格 |
+| Price / 价格 | Only a setting / 只有一个设置项 | In original-price mode every card shows the blueprint's price; cards, hover card and status line use the same format (`$20`) / 原价模式下每张卡片显示蓝图价格；卡片、悬停卡和状态栏格式一致（`$20`） |
 | Details / 详情 | None / 无 | Hovering a card shows what it does, like the game's own info card: name, description, decoration points, tags, effect sections with range, upgradable / enchantable, price<br>鼠标悬停显示与游戏信息卡相同的内容：名称、描述、装饰值、标签、带范围的效果说明、可升级/可附魔、价格 |
 | Multiplayer / 联机 | Only the host could spawn; on other players nothing happened / 只有主机能生成，其他玩家无效 | Every player can open F6 and spawn (and use the trash zone) without anyone's approval: other players' requests are sent to the host, which spawns at the requesting player. Everyone needs the same version of this mod<br>每个玩家都能打开 F6 生成（以及使用删除区域），无需他人同意：其他玩家的请求发给主机，由主机在该玩家位置生成。所有玩家需安装相同版本 |
 | Mouse wheel / 鼠标滚轮 | Reached the game / 会传到游戏 | While the window is open the wheel only scrolls the picker. Other mods can check `AppliancePicker.ApplianceGUI.IsOpen`<br>窗口打开时滚轮只滚动选择器；其他 mod 可检查 `AppliancePicker.ApplianceGUI.IsOpen` |
-| Language change / 切换语言 | — | The window rebuilds itself when the game language changes / 游戏语言改变时窗口自动重建 |
+| Language change / 切换语言 | — | The window rebuilds itself and the pause-menu texts are re-translated when the game language changes / 游戏语言改变时窗口自动重建，暂停菜单文字也随之更新 |
+| Performance / 性能 | — | The item catalog is built once per game-data load (not on every F6); no per-frame allocations from the status line or the local-player lookup / 物品目录只在游戏数据加载时构建一次（不是每次按 F6）；状态栏和本地玩家读取不再每帧分配内存 |
 
 ## Build / 编译
 
