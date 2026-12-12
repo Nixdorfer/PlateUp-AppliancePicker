@@ -65,6 +65,8 @@ public static class L10n
 		["Host cleared the trash zone"] = "主机已清空删除区域",
 		["The host doesn't run the same version of this mod, so you can't spawn in this game."] = "主机没有安装相同版本的本 mod，无法在这局游戏中生成。",
 		["Starting Loadout"] = "开局配置",
+		["The host doesn't run the same version of this mod, so you can't change the starting loadout in this game."] = "主机没有安装相同版本的本 mod，无法在这局游戏中修改开局配置。",
+		["(+{0} not in the current blueprint list: kept, not handed out; \u201cClear loadout\u201d removes them)"] = "（另有 {0} 张不在当前蓝图列表中：已保留，但不会发放；「清空开局配置」可删除）",
 		["+ Add to start"] = "+ 添至开局",
 		["Clear loadout"] = "清空开局配置",
 		["Click again to clear"] = "再次点击以清空",

@@ -768,7 +768,7 @@ public class ApplianceGUI : MonoBehaviour
 		switch (StartingLoadout.Add(entry.Id, delta))
 		{
 		case StartingLoadout.Outcome.NoChannel:
-			ShowStatus(L10n.T("The host doesn't run the same version of this mod, so you can't spawn in this game."));
+			ShowStatus(L10n.T("The host doesn't run the same version of this mod, so you can't change the starting loadout in this game."));
 			break;
 		case StartingLoadout.Outcome.Unchanged:
 			if (delta > 0)
@@ -788,13 +788,14 @@ public class ApplianceGUI : MonoBehaviour
 
 	private void RemoveFromLoadout(PickerEntry entry)
 	{
-		if (StartingLoadout.Remove(entry.Id) == StartingLoadout.Outcome.NoChannel)
+		switch (StartingLoadout.Remove(entry.Id))
 		{
-			ShowStatus(L10n.T("The host doesn't run the same version of this mod, so you can't spawn in this game."));
-		}
-		else
-		{
+		case StartingLoadout.Outcome.NoChannel:
+			ShowStatus(L10n.T("The host doesn't run the same version of this mod, so you can't change the starting loadout in this game."));
+			break;
+		case StartingLoadout.Outcome.Done:
 			ShowStatus(L10n.F("Removed from the starting loadout: {0}", ApplianceRegistry.GetDisplayName(entry)));
+			break;
 		}
 		ApplyLoadoutChange();
 	}
@@ -827,7 +828,7 @@ public class ApplianceGUI : MonoBehaviour
 			_clearArmedUntil = 0f;
 			if (StartingLoadout.Clear() == StartingLoadout.Outcome.NoChannel)
 			{
-				ShowStatus(L10n.T("The host doesn't run the same version of this mod, so you can't spawn in this game."));
+				ShowStatus(L10n.T("The host doesn't run the same version of this mod, so you can't change the starting loadout in this game."));
 			}
 			else
 			{
@@ -1014,7 +1015,7 @@ public class ApplianceGUI : MonoBehaviour
 		string message = ((Time.unscaledTime < _statusUntil) ? _statusMessage : null) ?? "";
 		int total = ready ? ApplianceRegistry.Entries.Count : 0;
 		Locale locale = Localisation.CurrentLocale;
-		string loadout = (_selected == PickerCategories.StartLoadout) ? (StartingLoadout.Current.Total + (PickerNet.IsClient ? "c" : "")) : "";
+		string loadout = (_selected == PickerCategories.StartLoadout) ? (StartingLoadout.ShownTotal + "/" + StartingLoadout.HiddenTotal + (PickerNet.IsClient ? "c" : "")) : "";
 		if (_statusShownMessage != null && ready == _statusShownReady && message == _statusShownMessage && _query == _statusShownQuery
  && _visibleCount == _statusShownVisible && total == _statusShownTotal && locale == _statusShownLocale && _selected == _statusShownSelected && loadout == _statusShownLoadout)
 		{
@@ -1040,8 +1041,13 @@ public class ApplianceGUI : MonoBehaviour
 		}
 		else if (_selected == PickerCategories.StartLoadout)
 		{
-			int blueprints = StartingLoadout.Current.Total;
+			int blueprints = StartingLoadout.ShownTotal;
 			text = PickerNet.IsClient ? L10n.F("Starting loadout (the host's, shared by every player): {0} free blueprints for every new run", blueprints) : L10n.F("Starting loadout: {0} free blueprints for every new run", blueprints);
+			int hidden = StartingLoadout.HiddenTotal;
+			if (hidden > 0)
+			{
+				text = text + " " + L10n.F("(+{0} not in the current blueprint list: kept, not handed out; \u201cClear loadout\u201d removes them)", hidden);
+			}
 		}
 		else
 		{

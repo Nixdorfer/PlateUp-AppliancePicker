@@ -315,8 +315,11 @@ public class SelfTest : MonoBehaviour
 			Info("hidden[" + pair2.Key + "] " + pair2.Value.Count + ": " + string.Join(", ", pair2.Value.ToArray()));
 		}
 		List<string> sidebar = PickerCategories.Build().Select((SidebarCategory c) => c.Key).ToList();
-		List<string> expectedHead = new List<string> { "All", "Favourites", "Ingredients", "Kitchen", "Automation", "Dining", "Research" };
-		Check("sidebar order", sidebar.Take(7).SequenceEqual(expectedHead) && sidebar[sidebar.Count - 2] == "OtherDecor" && sidebar[sidebar.Count - 1] == "Beautify" && sidebar.Skip(7).Take(sidebar.Count - 9).All((string k) => k.StartsWith("Series:")), string.Join(",", sidebar.ToArray()));
+		List<string> expectedHead = new List<string> { "All", "Favourites", PickerCategories.StartLoadout, "Ingredients", "Kitchen", "Automation", "Dining", "Research" };
+		int head = expectedHead.Count;
+		Check("sidebar order", sidebar.Take(head).SequenceEqual(expectedHead) && sidebar[sidebar.Count - 2] == "OtherDecor" && sidebar[sidebar.Count - 1] == "Beautify" && sidebar.Skip(head).Take(sidebar.Count - head - 2).All((string k) => k.StartsWith("Series:")), string.Join(",", sidebar.ToArray()));
+		List<string> pauseMenu = PickerCategories.Build(includeAllAndFavourites: false).Select((SidebarCategory c) => c.Key).ToList();
+		Check("pause menu categories: no All / Favourites / Starting loadout", pauseMenu.Count == sidebar.Count - 3 && pauseMenu.SequenceEqual(sidebar.Skip(3)), string.Join(",", pauseMenu.ToArray()));
 		Check("no \"Other\" category", !sidebar.Contains("Other") && entries.All((PickerEntry e) => sidebar.Contains(e.CategoryKey)));
 		foreach (string key in new string[7] { "Ingredients", "Kitchen", "Automation", "Dining", "Research", "OtherDecor", "Beautify" })
 		{
@@ -872,6 +875,16 @@ public class SelfTest : MonoBehaviour
 		Check("loadout: saved to PlayerPrefs", StartingLoadout.SavedText == text, StartingLoadout.SavedText + " vs " + text);
 		StartingLoadout.ReloadFromPrefs();
 		Check("loadout: survives reloading from PlayerPrefs", StartingLoadout.Current.Encode() == text && StartingLoadout.Count(hob.Id) == 2, StartingLoadout.Current.Encode());
+		int unknownId = 1;
+		while (GameData.Main.TryGet<Appliance>(unknownId, out var _, warn_if_fail: false) || GameData.Main.TryGet<Decor>(unknownId, out var _, warn_if_fail: false) || ApplianceRegistry.GetEntry(unknownId) != null)
+		{
+			unknownId++;
+		}
+		StartingLoadout.Add(unknownId, 2);
+		List<KeyValuePair<int, int>> toProvide = StartingLoadout.ToProvide().ToList();
+		Check("loadout: entries not in the catalog stay saved but are not counted or handed out", StartingLoadout.Count(unknownId) == 2 && StartingLoadout.HiddenTotal == 2 && StartingLoadout.ShownTotal == StartingLoadout.Current.Total - 2 && toProvide.All((KeyValuePair<int, int> p) => p.Key != unknownId) && toProvide.Sum((KeyValuePair<int, int> p) => p.Value) == StartingLoadout.ShownTotal, StartingLoadout.Current.Encode());
+		StartingLoadout.Remove(unknownId);
+		Check("loadout: removing the hidden entry restores the saved text", StartingLoadout.SavedText == text && StartingLoadout.HiddenTotal == 0, StartingLoadout.SavedText);
 		if (_gui != null && ApplianceGUI.IsOpen)
 		{
 			_gui.TestSelect(PickerCategories.StartLoadout);
@@ -1175,6 +1188,121 @@ public class SelfTest : MonoBehaviour
 		}
 	}
 
+	/// <summary>Letters, parcels, blueprints and decor rolls lying in the restaurant: one per tile, none in front of the door.</summary>
+	private void LoadoutPlacementChecks(EntityManager em)
+	{
+		EntityQueryDesc desc = new EntityQueryDesc
+		{
+			All = new ComponentType[1] { ComponentType.ReadOnly<CPosition>() },
+			Any = new ComponentType[3]
+			{
+				ComponentType.ReadOnly<CLetter>(),
+				ComponentType.ReadOnly<CApplianceBlueprint>(),
+				ComponentType.ReadOnly<CApplyDecor>()
+			},
+			None = new ComponentType[1] { ComponentType.ReadOnly<CHeldBy>() }
+		};
+		List<Vector2Int> tiles;
+		using (EntityQuery query = em.CreateEntityQuery(desc))
+		{
+			using (NativeArray<CPosition> positions = query.ToComponentDataArray<CPosition>(Allocator.Temp))
+			{
+				tiles = positions.Select((CPosition p) => new Vector2Int(Mathf.RoundToInt(p.Position.x), Mathf.RoundToInt(p.Position.z))).ToList();
+			}
+		}
+		List<string> stacked = (from t in tiles
+			group t by t into g
+			where g.Count() > 1
+			select g.Key.ToString() + "x" + g.Count()).ToList();
+		Check("starting loadout: one item per tile (" + tiles.Count + " items)", stacked.Count == 0, string.Join(" ", stacked.ToArray()));
+		using (EntityQuery layout = em.CreateEntityQuery(typeof(SLayout), typeof(CFrontDoorMarker)))
+		{
+			if (layout.IsEmptyIgnoreFilter)
+			{
+				Skip("starting loadout: door lane kept free", "no front door marker");
+				return;
+			}
+			Vector3 door = em.GetComponentData<CFrontDoorMarker>(layout.GetSingletonEntity()).Location;
+			int doorX = Mathf.RoundToInt(door.x);
+			int outsideZ = Mathf.RoundToInt(door.z) - 1;
+			List<Vector2Int> lane = tiles.Where((Vector2Int t) => (t.x == doorX || t.x == doorX + 1) && t.y <= outsideZ && t.y >= outsideZ - 4).ToList();
+			Check("starting loadout: door lane kept free", lane.Count == 0, string.Join(" ", lane.Select((Vector2Int t) => t.ToString()).ToArray()));
+		}
+	}
+
+	/// <summary>
+	/// Restart the day (the game's own CRestartDayEvent: loads the first night's full autosave) and count again:
+	/// the loadout must have been saved with the run, and must not be handed out a second time.
+	/// </summary>
+	private IEnumerator RestartDayLoadoutChecks()
+	{
+		if (!InRestaurant(out var em0))
+		{
+			yield break;
+		}
+		Dictionary<int, int> before = _expectedLoadout.ToDictionary((KeyValuePair<int, int> p) => p.Key, (KeyValuePair<int, int> p) => CountLoadoutItem(em0, p.Key));
+		int runsBefore = StartingLoadout.ProvidedRuns;
+		// The first night's autosave: wait until no save request is pending (and a little longer).
+		float until = Time.realtimeSinceStartup + 20f;
+		yield return new WaitForSecondsRealtime(3f);
+		while (Time.realtimeSinceStartup < until && InRestaurant(out var em1) && PendingSaves(em1) > 0)
+		{
+			yield return null;
+		}
+		yield return new WaitForSecondsRealtime(2f);
+		if (!InRestaurant(out var em2))
+		{
+			Skip("starting loadout after restarting the day", "left the restaurant");
+			yield break;
+		}
+		Step("restart day", delegate
+		{
+			em2.CreateEntity(typeof(CRestartDayEvent));
+		});
+		until = Time.realtimeSinceStartup + 60f;
+		while (Time.realtimeSinceStartup < until && InRestaurant(out var _))
+		{
+			yield return null;
+		}
+		until = Time.realtimeSinceStartup + 120f;
+		while (Time.realtimeSinceStartup < until && !InRestaurant(out var _))
+		{
+			yield return new WaitForSecondsRealtime(0.5f);
+		}
+		yield return new WaitForSecondsRealtime(3f);
+		if (!InRestaurant(out var em3))
+		{
+			Check("starting loadout after restarting the day: restaurant reloaded", ok: false);
+			yield break;
+		}
+		Step("starting loadout after restarting the day", delegate
+		{
+			Check("restart day: loadout not handed out again", StartingLoadout.ProvidedRuns == runsBefore, (StartingLoadout.ProvidedRuns - runsBefore) + " time(s)");
+			foreach (KeyValuePair<int, int> item in before)
+			{
+				PickerEntry entry = ApplianceRegistry.GetEntry(item.Key);
+				int now = CountLoadoutItem(em3, item.Key);
+				string name = (entry == null) ? item.Key.ToString() : ApplianceRegistry.GetDisplayName(entry);
+				Check("restart day: " + name + " still there (saved with the first night)", now == item.Value && now >= _expectedLoadout[item.Key], item.Value + " -> " + now);
+			}
+		});
+	}
+
+	/// <summary>Free blueprints of an appliance, or rolls of a wallpaper / floor.</summary>
+	private static int CountLoadoutItem(EntityManager em, int id)
+	{
+		PickerEntry entry = ApplianceRegistry.GetEntry(id);
+		return (entry != null && entry.IsDecor) ? CountDecor(em, id) : CountFreeBlueprints(em, id);
+	}
+
+	private static int PendingSaves(EntityManager em)
+	{
+		using (EntityQuery query = em.CreateEntityQuery(typeof(CRequestSave)))
+		{
+			return query.CalculateEntityCount();
+		}
+	}
+
 	private static int CountDecor(EntityManager em, int decorId)
 	{
 		using (EntityQuery query = em.CreateEntityQuery(typeof(CApplyDecor)))
@@ -1333,7 +1461,14 @@ public class SelfTest : MonoBehaviour
 				Step("starting loadout in the new run", delegate
 				{
 					NewRunLoadoutChecks(em);
+					LoadoutPlacementChecks(em);
 				});
+				yield return RestartDayLoadoutChecks();
+				if (!InRestaurant(out em))
+				{
+					Skip("spawn checks", "no restaurant after restarting the day");
+					yield break;
+				}
 			}
 		}
 		else if (_expectedLoadout != null)

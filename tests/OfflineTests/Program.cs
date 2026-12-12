@@ -292,6 +292,39 @@ public static class Program
 			&& ChannelCodec.TryDecodeResult(ChannelCodec.Encode(new PickerResult { RequestId = "x" }), out var plain) && !plain.HasLoadout);
 	}
 
+	private static void TilePickerTests()
+	{
+		(int x, int z) Key((int x, int z) t) => t;
+		List<(int, int)> Take(TilePicker<(int x, int z)> picker, int n)
+		{
+			List<(int, int)> got = new List<(int, int)>();
+			for (int i = 0; i < n && picker.TryNext(out var t); i++)
+			{
+				got.Add(t);
+			}
+			return got;
+		}
+		List<(int x, int z)> post = new List<(int x, int z)> { (0, 0), (1, 0), (1, 0), (2, 0), (3, 0) };
+		HashSet<(int x, int z)> occupied = new HashSet<(int x, int z)> { (1, 0) };
+		List<(int x, int z)> inside = new List<(int x, int z)> { (0, 0), (5, 5), (6, 5), (7, 5) };
+		bool insideAsked = false;
+		TilePicker<(int x, int z)> a = new TilePicker<(int x, int z)>(post, delegate
+		{
+			insideAsked = true;
+			return inside;
+		}, (t) => !occupied.Contains(t), Key, reserveFirst: false);
+		List<(int, int)> firstThree = Take(a, 3);
+		Check("tiles: post tiles first, occupied and duplicates skipped", string.Join(" ", firstThree) == "(0, 0) (2, 0) (3, 0)" && !insideAsked, string.Join(" ", firstThree));
+		List<(int, int)> rest = Take(a, 10);
+		Check("tiles: then inside tiles, never a tile twice", string.Join(" ", rest) == "(5, 5) (6, 5) (7, 5)" && insideAsked && a.UsedInside, string.Join(" ", rest));
+		Check("tiles: nothing stacked when everything is taken", !a.TryNext(out _));
+		TilePicker<(int x, int z)> b = new TilePicker<(int x, int z)>(post, () => null, (t) => !occupied.Contains(t), Key, reserveFirst: true);
+		List<(int, int)> reserved = Take(b, 10);
+		Check("tiles: first free post tile kept for the booking desk", string.Join(" ", reserved) == "(2, 0) (3, 0)", string.Join(" ", reserved));
+		TilePicker<(int x, int z)> c = new TilePicker<(int x, int z)>(null, null, (t) => true, Key, reserveFirst: false);
+		Check("tiles: no tiles at all", !c.TryNext(out _));
+	}
+
 	private static void PoolTests()
 	{
 		PoolSource Src(int id, bool shop = false, bool asUpgrade = false, string season = "Normal") => new PoolSource { Id = id, IsPurchasable = shop, IsPurchasableAsUpgrade = asUpgrade, Season = season };
@@ -400,6 +433,7 @@ public static class Program
 		string tmp = RichText.Compose(rows, textMeshPro: true, chinese: false);
 		PoolTests();
 		LoadoutTests();
+		TilePickerTests();
 
 		Check("compose (TMP keeps sprites)", tmp.Contains("<sprite name=\"cook\">"));
 	}

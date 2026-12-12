@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using AppliancePicker.Logic;
 using UnityEngine;
 
@@ -249,6 +250,29 @@ public static class StartingLoadout
 	{
 		ProvidedRuns++;
 		LastProvided = provided;
+	}
+
+	/// <summary>
+	/// True when the blueprint is in the picker's catalog. Loadout entries that are not (filtered out of the
+	/// blueprint pool, or from a mod that is no longer installed) stay saved, so they come back with their
+	/// blueprint, but are neither shown, counted nor handed out.
+	/// </summary>
+	public static bool IsShown(int id)
+	{
+		return !ApplianceRegistry.IsReady || ApplianceRegistry.GetEntry(id) != null;
+	}
+
+	/// <summary>Blueprints in the loadout this player sees that are shown (and so handed out).</summary>
+	public static int ShownTotal => Current.Items.Where((KeyValuePair<int, int> p) => IsShown(p.Key)).Sum((KeyValuePair<int, int> p) => p.Value);
+
+	/// <summary>Saved blueprints that are not in the catalog right now.</summary>
+	public static int HiddenTotal => Current.Total - ShownTotal;
+
+	/// <summary>Host: what a new run receives, in the order they were added: the shown entries of the host's loadout.</summary>
+	internal static IEnumerable<KeyValuePair<int, int>> ToProvide()
+	{
+		ApplianceRegistry.EnsureCurrent();
+		return Local.Items.Where((KeyValuePair<int, int> p) => IsShown(p.Key)).ToList();
 	}
 
 	// ---------------------------------------------------------------- self-test hooks
