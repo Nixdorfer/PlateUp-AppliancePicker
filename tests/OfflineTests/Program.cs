@@ -268,6 +268,30 @@ public static class Program
 		return f;
 	}
 
+	private static void LoadoutTests()
+	{
+		LoadoutList list = new LoadoutList();
+		list.Add(5, 1);
+		list.Add(5, 1);
+		list.Add(-7, 3);
+		list.Add(5, -1);
+		Check("loadout: add / remove / order kept", list.Encode() == "5:1,-7:3" && list.Total == 4 && list.Distinct == 2, list.Encode());
+		list.Add(5, -1);
+		Check("loadout: count 0 removes the entry", list.Count(5) == 0 && list.Encode() == "-7:3", list.Encode());
+		Check("loadout: per-blueprint limit", list.Set(9, 999) == LoadoutList.MaxPerEntry && list.Add(9, 1) == 0 && list.Total == 3 + LoadoutList.MaxPerEntry);
+		LoadoutList full = new LoadoutList();
+		for (int id = 1; id <= 10; id++)
+		{
+			full.Set(id, LoadoutList.MaxPerEntry);
+		}
+		Check("loadout: total limit", full.Total == LoadoutList.MaxTotal && full.Add(99, 1) == 0 && full.Count(99) == 0, full.Total.ToString());
+		Check("loadout: text round trip", LoadoutList.Parse(list.Encode()).SameAs(list) && LoadoutList.Parse("x,3:2,:1,4:-1,0:5").Encode() == "3:2" && LoadoutList.Parse(null).Total == 0);
+		Check("codec: loadout request count", ChannelCodec.TryDecodeRequest(ChannelCodec.Encode(new PickerRequest { Op = PickerRequest.OpLoadoutAdd, RequestId = "r", Id = 5, Count = -1 }), out var lr) && lr.Count == -1 && lr.Id == 5 && PickerRequest.IsLoadoutOp(lr.Op) && !PickerRequest.IsLoadoutOp("spawn"));
+		Check("codec: loadout in result only when attached", ChannelCodec.TryDecodeResult(ChannelCodec.Encode(new PickerResult { HasLoadout = true, Loadout = "" }), out var empty) && empty.HasLoadout && empty.Loadout == ""
+			&& ChannelCodec.TryDecodeResult(ChannelCodec.Encode(new PickerResult { HasLoadout = true, Loadout = "5:1,-7:3" }), out var lres) && lres.Loadout == "5:1,-7:3"
+			&& ChannelCodec.TryDecodeResult(ChannelCodec.Encode(new PickerResult { RequestId = "x" }), out var plain) && !plain.HasLoadout);
+	}
+
 	private static void PoolTests()
 	{
 		PoolSource Src(int id, bool shop = false, bool asUpgrade = false, string season = "Normal") => new PoolSource { Id = id, IsPurchasable = shop, IsPurchasableAsUpgrade = asUpgrade, Season = season };
@@ -375,6 +399,7 @@ public static class Program
 		Check("disambiguate: ID as last resort", dl[6] == "Rug (#6)" && dl[7] == "Rug (#7)", dl[6] + " | " + dl[7]);
 		string tmp = RichText.Compose(rows, textMeshPro: true, chinese: false);
 		PoolTests();
+		LoadoutTests();
 
 		Check("compose (TMP keeps sprites)", tmp.Contains("<sprite name=\"cook\">"));
 	}

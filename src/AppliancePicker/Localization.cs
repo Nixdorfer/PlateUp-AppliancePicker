@@ -46,7 +46,6 @@ public static class L10n
 		["Appliance list not loaded yet"] = "家具列表尚未加载",
 		["{0} results for \"{1}\""] = "搜索「{1}」：{0} 个结果",
 		["Showing {0} / {1} appliances"] = "显示 {0} / {1} 个家具",
-		["Click a blueprint to spawn · ☆ favourite · F6 / Esc to close"] = "点击蓝图生成 · ☆ 收藏 · F6 / Esc 关闭",
 		["0-9 / Symbols"] = "数字/符号",
 		["Ingredients"] = "食材",
 		["Kitchen"] = "厨房",
@@ -64,7 +63,19 @@ public static class L10n
 		["Asked the host to spawn {0}…"] = "已请求主机生成：{0}…",
 		["Host could not spawn {0}: {1}"] = "主机无法生成 {0}：{1}",
 		["Host cleared the trash zone"] = "主机已清空删除区域",
-		["The host doesn't run the same version of this mod, so you can't spawn in this game."] = "主机没有安装相同版本的本 mod，无法在这局游戏中生成。"
+		["The host doesn't run the same version of this mod, so you can't spawn in this game."] = "主机没有安装相同版本的本 mod，无法在这局游戏中生成。",
+		["Starting Loadout"] = "开局配置",
+		["+ Add to start"] = "+ 添至开局",
+		["Clear loadout"] = "清空开局配置",
+		["Click again to clear"] = "再次点击以清空",
+		["Added to the starting loadout: {0} (×{1})"] = "已添至开局：{0}（×{1}）",
+		["Removed from the starting loadout: {0}"] = "已从开局配置移除：{0}",
+		["Starting loadout cleared"] = "已清空开局配置",
+		["The starting loadout is full ({0} blueprints at most, {1} of each)"] = "开局配置已满（最多 {0} 张，每种最多 {1} 张）",
+		["Nothing here yet. Press \u201c+ Add to start\u201d on any card: every new run then starts with those blueprints, free."] = "这里还没有内容。在任意卡片上点击「+ 添至开局」，之后每次新开局都会免费获得这些蓝图。",
+		["Starting loadout: {0} free blueprints for every new run"] = "开局配置：每次新开局免费获得 {0} 张蓝图",
+		["Starting loadout (the host's, shared by every player): {0} free blueprints for every new run"] = "开局配置（主机的，所有玩家共享）：每次新开局免费获得 {0} 张蓝图",
+		["Click a blueprint to spawn · ☆ favourite · + starting loadout · F6 / Esc to close"] = "点击蓝图生成 · ☆ 收藏 · + 添至开局 · F6 / Esc 关闭"
 	};
 
 	/// <summary>True when the game's interface language is Chinese (Simplified or Traditional).</summary>

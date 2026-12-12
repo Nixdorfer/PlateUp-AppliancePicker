@@ -36,6 +36,14 @@ public class SelfTest : MonoBehaviour
 
 	private ApplianceGUI _gui;
 
+	/// <summary>The player's own starting loadout before the test changed it (restored at the end).</summary>
+	private string _savedLoadout;
+
+	/// <summary>The loadout the test configured for the new run: ID -> copies.</summary>
+	private Dictionary<int, int> _expectedLoadout;
+
+	private int _providedBefore;
+
 	public static bool Enabled
 	{
 		get
@@ -203,6 +211,7 @@ public class SelfTest : MonoBehaviour
 		{
 			Step("window content", WindowChecks);
 			Step("price labels", PriceChecks);
+			Step("starting loadout", LoadoutChecks);
 			NativeMenu.SetSpawnAtOriginalPrice(value: true);
 			_gui.TestRefreshPrice();
 			yield return ShotsFor(Locale.English, "en");
@@ -244,6 +253,14 @@ public class SelfTest : MonoBehaviour
 
 	private void Finish()
 	{
+		if (_savedLoadout != null)
+		{
+			Step("restore starting loadout", delegate
+			{
+				StartingLoadout.RestoreSaved(_savedLoadout);
+				Info("starting loadout restored: \"" + StartingLoadout.SavedText + "\"");
+			});
+		}
 		Write("SUMMARY pass=" + _pass + " fail=" + _fail);
 		Write("SELFTEST DONE");
 		if (Environment.GetCommandLineArgs().Contains("--apcn-selftest-quit"))
@@ -269,6 +286,17 @@ public class SelfTest : MonoBehaviour
 		};
 		Check("codec round trip", ChannelCodec.TryDecodeRequest(ChannelCodec.Encode(request), out var back) && back.RequestId == request.RequestId && back.Id == -123 && back.Paid && back.Z == 3.25f);
 		Check("rich text sprite fallback", RichText.ToUiText("1x <sprite name=\"cook\"> <nobr>x</nobr>", chinese: false) == "1x [Cook] x");
+		LoadoutList list = new LoadoutList();
+		list.Add(5, 1);
+		list.Add(5, 1);
+		list.Add(-7, 3);
+		list.Add(5, -1);
+		Check("loadout list: add / remove / order", list.Encode() == "5:1,-7:3" && list.Total == 4, list.Encode());
+		Check("loadout list: per-blueprint limit", list.Set(9, 999) == LoadoutList.MaxPerEntry && list.Add(9, 1) == 0);
+		Check("loadout list: text round trip", LoadoutList.Parse(list.Encode()).SameAs(list) && LoadoutList.Parse("x,3:2,:1,4:-1").Encode() == "3:2");
+		Check("codec: loadout fields", ChannelCodec.TryDecodeRequest(ChannelCodec.Encode(new PickerRequest { Op = PickerRequest.OpLoadoutAdd, Id = 5, Count = -1 }), out var lr) && lr.Count == -1 && PickerRequest.IsLoadoutOp(lr.Op)
+			&& ChannelCodec.TryDecodeResult(ChannelCodec.Encode(new PickerResult { HasLoadout = true, Loadout = "5:1,-7:3" }), out var lres) && lres.HasLoadout && lres.Loadout == "5:1,-7:3"
+			&& ChannelCodec.TryDecodeResult(ChannelCodec.Encode(new PickerResult { RequestId = "x" }), out var plain) && !plain.HasLoadout);
 	}
 
 	private void CatalogChecks()
@@ -805,6 +833,85 @@ public class SelfTest : MonoBehaviour
 		Check("free mode: no price labels", _gui.Cards.All((ApplianceGUI.Card c) => !c.PriceTag.activeSelf));
 	}
 
+	/// <summary>
+	/// "Add to start": counts, limits, PlayerPrefs persistence and the window's controls. Leaves Hob ×2, Belt ×1 and
+	/// one wallpaper ×1 configured for the new-run check (the player's own loadout is restored in Finish).
+	/// </summary>
+	private void LoadoutChecks()
+	{
+		PickerEntry hob = Find("Hob");
+		PickerEntry belt = Find("Belt");
+		PickerEntry wallpaper = ApplianceRegistry.Entries.FirstOrDefault((PickerEntry e) => e.IsDecor && !e.IsFloor);
+		if (hob == null || belt == null || wallpaper == null)
+		{
+			Skip("starting loadout", "Hob, Belt or a wallpaper not in the catalog");
+			return;
+		}
+		if (PickerNet.IsClient)
+		{
+			Skip("starting loadout", "joined someone else's game; run the self-test as host / single player");
+			return;
+		}
+		_savedLoadout = StartingLoadout.SavedText;
+		_providedBefore = StartingLoadout.ProvidedRuns;
+		Info("starting loadout before the test: \"" + _savedLoadout + "\"");
+		StartingLoadout.Clear();
+		Check("loadout: clear", StartingLoadout.Current.Total == 0 && StartingLoadout.SavedText == "");
+		StartingLoadout.Add(hob.Id, 1);
+		StartingLoadout.Add(hob.Id, 1);
+		StartingLoadout.Add(belt.Id, 1);
+		StartingLoadout.Add(wallpaper.Id, 1);
+		Check("loadout: +1 per click, same blueprint several times", StartingLoadout.Count(hob.Id) == 2 && StartingLoadout.Count(belt.Id) == 1 && StartingLoadout.Count(wallpaper.Id) == 1 && StartingLoadout.Current.Total == 4, StartingLoadout.Current.Encode());
+		StartingLoadout.Add(belt.Id, -1);
+		Check("loadout: −1 to zero removes the entry", StartingLoadout.Count(belt.Id) == 0 && StartingLoadout.Current.Distinct == 2, StartingLoadout.Current.Encode());
+		StartingLoadout.Set(hob.Id, 999);
+		Check("loadout: per-blueprint limit", StartingLoadout.Count(hob.Id) == LoadoutList.MaxPerEntry);
+		StartingLoadout.Set(hob.Id, 2);
+		StartingLoadout.Add(belt.Id, 1);
+		string text = StartingLoadout.Current.Encode();
+		Check("loadout: saved to PlayerPrefs", StartingLoadout.SavedText == text, StartingLoadout.SavedText + " vs " + text);
+		StartingLoadout.ReloadFromPrefs();
+		Check("loadout: survives reloading from PlayerPrefs", StartingLoadout.Current.Encode() == text && StartingLoadout.Count(hob.Id) == 2, StartingLoadout.Current.Encode());
+		if (_gui != null && ApplianceGUI.IsOpen)
+		{
+			_gui.TestSelect(PickerCategories.StartLoadout);
+			List<ApplianceGUI.Card> shown = _gui.Cards.Where((ApplianceGUI.Card c) => c.Root.activeSelf).ToList();
+			Check("window: Starting loadout shows exactly the configured cards", shown.Count == 3 && shown.All((ApplianceGUI.Card c) => StartingLoadout.Count(c.Entry.Id) > 0), shown.Count.ToString());
+			Check("window: Starting loadout cards have − count + ×, no add button", shown.All((ApplianceGUI.Card c) => c.EditRow.activeSelf && !c.AddButton.gameObject.activeSelf));
+			ApplianceGUI.SideItem side = _gui.Sidebar.FirstOrDefault((ApplianceGUI.SideItem i) => i.Key == PickerCategories.StartLoadout);
+			Check("window: sidebar has Starting loadout after Favourites", side != null && _gui.Sidebar.ToList().IndexOf(side) == 2 && side.Count == 3, (side == null) ? "missing" : side.Text.text);
+			ApplianceGUI.Card hobCard = shown.FirstOrDefault((ApplianceGUI.Card c) => c.Entry == hob);
+			ApplianceGUI.Card beltCard = shown.FirstOrDefault((ApplianceGUI.Card c) => c.Entry == belt);
+			if (hobCard != null && beltCard != null)
+			{
+				hobCard.PlusButton.onClick.Invoke();
+				bool plusOk = StartingLoadout.Count(hob.Id) == 3 && hobCard.EditCount.text == "3";
+				hobCard.MinusButton.onClick.Invoke();
+				Check("window: + and − change the count", plusOk && StartingLoadout.Count(hob.Id) == 2 && hobCard.EditCount.text == "2");
+				beltCard.RemoveButton.onClick.Invoke();
+				Check("window: × removes the card from Starting loadout", StartingLoadout.Count(belt.Id) == 0 && !beltCard.Root.activeSelf);
+				_gui.TestSelect("All");
+				Check("window: other categories show \"+ Add to start\"", _gui.Cards.All((ApplianceGUI.Card c) => c.AddButton.gameObject.activeSelf && !c.EditRow.activeSelf));
+				beltCard.AddButton.onClick.Invoke();
+				Check("window: \"+ Add to start\" adds one copy and shows the badge", StartingLoadout.Count(belt.Id) == 1 && beltCard.Badge.activeSelf && beltCard.BadgeText.text == "×1" && hobCard.BadgeText.text == "×2");
+				string before = StartingLoadout.Current.Encode();
+				_gui.TestSelect(PickerCategories.StartLoadout);
+				_gui.TestClickClear();
+				bool firstClickKeeps = StartingLoadout.Current.Total > 0;
+				_gui.TestClickClear();
+				Check("window: clear-all needs a second click", firstClickKeeps && StartingLoadout.Current.Total == 0 && _gui.EmptyHintShown);
+				StartingLoadout.RestoreSaved(before);
+				_gui.TestSelect("All");
+			}
+			else
+			{
+				Check("window: Hob and Belt cards in Starting loadout", ok: false);
+			}
+		}
+		_expectedLoadout = StartingLoadout.Current.Items.ToDictionary((KeyValuePair<int, int> p) => p.Key, (KeyValuePair<int, int> p) => p.Value);
+		Info("starting loadout for the new-run check: \"" + StartingLoadout.Current.Encode() + "\"");
+	}
+
 	private static void SetLocale(Locale locale)
 	{
 		Localisation.CurrentLocale = locale;
@@ -825,13 +932,14 @@ public class SelfTest : MonoBehaviour
 			Info("sidebar labels " + tag + ": " + string.Join(" | ", labels.ToArray()));
 			if (tag == "zh")
 			{
-				string[] expected = new string[7] { "全部", "收藏", "食材", "厨房", "自动化", "餐厅", "研究" };
-				Check("Chinese sidebar names", labels.Take(7).SequenceEqual(expected) && labels[labels.Count - 2] == "其他装饰" && labels[labels.Count - 1] == "美化" && labels.Skip(7).Take(labels.Count - 9).All((string l) => l.EndsWith("装饰")), string.Join(",", labels.ToArray()));
+				string[] expected = new string[8] { "全部", "收藏", "开局配置", "食材", "厨房", "自动化", "餐厅", "研究" };
+				Check("Chinese sidebar names", labels.Take(8).SequenceEqual(expected) && labels[labels.Count - 2] == "其他装饰" && labels[labels.Count - 1] == "美化" && labels.Skip(8).Take(labels.Count - 10).All((string l) => l.EndsWith("装饰")), string.Join(",", labels.ToArray()));
+				Check("Chinese loadout texts", _gui.Cards.Count > 0 && _gui.Cards[0].AddButton.GetComponentInChildren<UnityEngine.UI.Text>().text == "+ 添至开局");
 			}
 			else
 			{
-				string[] expected2 = new string[7] { "All", "Favourites", "Ingredients", "Kitchen", "Automation", "Dining", "Research" };
-				Check("English sidebar names", labels.Take(7).SequenceEqual(expected2) && labels[labels.Count - 2] == "Other Decorations" && labels[labels.Count - 1] == "Beautify", string.Join(",", labels.ToArray()));
+				string[] expected2 = new string[8] { "All", "Favourites", "Starting Loadout", "Ingredients", "Kitchen", "Automation", "Dining", "Research" };
+				Check("English sidebar names", labels.Take(8).SequenceEqual(expected2) && labels[labels.Count - 2] == "Other Decorations" && labels[labels.Count - 1] == "Beautify", string.Join(",", labels.ToArray()));
 			}
 			List<string> clashes = (from e in ApplianceRegistry.Entries
 				group e by ApplianceRegistry.GetDisplayName(e) into g
@@ -883,6 +991,13 @@ public class SelfTest : MonoBehaviour
 		});
 		yield return WaitPictures();
 		yield return Capture(tag + "_beautify");
+		Step("loadout view " + tag, delegate
+		{
+			_gui.TestSelect(PickerCategories.StartLoadout);
+			_gui.TestHideTooltip();
+		});
+		yield return WaitPictures();
+		yield return Capture(tag + "_loadout");
 		_gui.TestSelect("All");
 	}
 
@@ -1003,6 +1118,59 @@ public class SelfTest : MonoBehaviour
 						return count + blueprints.Count((CApplianceBlueprint b) => b.Appliance == applianceId);
 					}
 				}
+			}
+		}
+	}
+
+	/// <summary>Blueprints of one appliance that cost nothing: unopened letters plus opened blueprints.</summary>
+	private static int CountFreeBlueprints(EntityManager em, int applianceId)
+	{
+		int count = 0;
+		using (EntityQuery query = em.CreateEntityQuery(typeof(CLetterBlueprint)))
+		{
+			using (NativeArray<CLetterBlueprint> letters = query.ToComponentDataArray<CLetterBlueprint>(Allocator.Temp))
+			{
+				count += letters.Count((CLetterBlueprint l) => l.ApplianceID == applianceId && l.Price == 0);
+			}
+		}
+		using (EntityQuery opened = em.CreateEntityQuery(typeof(CApplianceBlueprint), typeof(CForSale)))
+		{
+			using (NativeArray<CApplianceBlueprint> blueprints = opened.ToComponentDataArray<CApplianceBlueprint>(Allocator.Temp))
+			{
+				using (NativeArray<CForSale> prices = opened.ToComponentDataArray<CForSale>(Allocator.Temp))
+				{
+					for (int i = 0; i < blueprints.Length; i++)
+					{
+						if (blueprints[i].Appliance == applianceId && prices[i].Price == 0)
+						{
+							count++;
+						}
+					}
+				}
+			}
+		}
+		return count;
+	}
+
+	private void NewRunLoadoutChecks(EntityManager em)
+	{
+		Dictionary<int, int> got = StartingLoadout.LastProvided;
+		string detail = string.Join(", ", got.Select((KeyValuePair<int, int> p) => SourceName(p.Key) + "x" + p.Value).ToArray());
+		Check("starting loadout: supplied once for the new run", StartingLoadout.ProvidedRuns == _providedBefore + 1, (StartingLoadout.ProvidedRuns - _providedBefore) + " time(s)");
+		Check("starting loadout: every configured blueprint spawned", got.Count == _expectedLoadout.Count && _expectedLoadout.All((KeyValuePair<int, int> p) => got.TryGetValue(p.Key, out var n) && n == p.Value), detail);
+		foreach (KeyValuePair<int, int> item in _expectedLoadout)
+		{
+			PickerEntry entry = ApplianceRegistry.GetEntry(item.Key);
+			string name = (entry == null) ? item.Key.ToString() : ApplianceRegistry.GetDisplayName(entry);
+			if (entry != null && entry.IsDecor)
+			{
+				int rolls = CountDecor(em, item.Key);
+				Check("starting loadout: " + name + " ×" + item.Value + " roll(s) in the restaurant", rolls >= item.Value, rolls.ToString());
+			}
+			else
+			{
+				int free = CountFreeBlueprints(em, item.Key);
+				Check("starting loadout: " + name + " ×" + item.Value + " free blueprint(s) in the restaurant", free == item.Value, free.ToString());
 			}
 		}
 	}
@@ -1149,6 +1317,29 @@ public class SelfTest : MonoBehaviour
 			yield break;
 		}
 		ApplianceRegistry.Build();
+		if (_expectedLoadout != null && Environment.GetCommandLineArgs().Contains("--apcn-selftest-startrun"))
+		{
+			float loadoutUntil = Time.realtimeSinceStartup + 30f;
+			while (StartingLoadout.ProvidedRuns == _providedBefore && Time.realtimeSinceStartup < loadoutUntil)
+			{
+				yield return null;
+			}
+			for (int f = 0; f < 60; f++)
+			{
+				yield return null;
+			}
+			if (InRestaurant(out em))
+			{
+				Step("starting loadout in the new run", delegate
+				{
+					NewRunLoadoutChecks(em);
+				});
+			}
+		}
+		else if (_expectedLoadout != null)
+		{
+			Skip("starting loadout in a new run", "needs --apcn-selftest-startrun (runs supplied since the test began: " + (StartingLoadout.ProvidedRuns - _providedBefore) + ")");
+		}
 		Step("live shop options", delegate
 		{
 			LiveShopChecks(em);

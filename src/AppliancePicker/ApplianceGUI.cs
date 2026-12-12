@@ -17,9 +17,10 @@ namespace AppliancePicker;
 /// <summary>
 /// F6 picker window (Unity UI).
 /// Header: Free / Original Price toggle · search box · close.
-/// Left: All, Favourites and the categories (see PickerCategories). Right: a grid of blueprint cards with the
-/// picture, the in-game name and, in original-price mode, the price. Hovering a card shows the same details as
-/// the game's own info card. While searching, only "All" is available.
+/// Left: All, Favourites, Starting loadout and the categories (see PickerCategories). Right: a grid of blueprint
+/// cards with the picture, the in-game name, in original-price mode the price, and a "+ Add to start" button
+/// (in the Starting loadout category: − count + ×). Hovering a card shows the same details as the game's own
+/// info card. While searching, only "All" is available.
 /// </summary>
 public class ApplianceGUI : MonoBehaviour
 {
@@ -42,6 +43,25 @@ public class ApplianceGUI : MonoBehaviour
 		public Text Price;
 
 		public bool Rendered;
+
+		/// <summary>"+ Add to start" (every category but Starting loadout).</summary>
+		public Button AddButton;
+
+		/// <summary>− count + × (Starting loadout category).</summary>
+		public GameObject EditRow;
+
+		public Button MinusButton;
+
+		public Button PlusButton;
+
+		public Button RemoveButton;
+
+		public Text EditCount;
+
+		/// <summary>"×N" on the picture while the blueprint is in the starting loadout.</summary>
+		public GameObject Badge;
+
+		public Text BadgeText;
 	}
 
 	internal sealed class SideItem
@@ -101,6 +121,12 @@ public class ApplianceGUI : MonoBehaviour
 
 	private static readonly Color Muted = new Color(1f, 1f, 1f, 0.35f);
 
+	private static readonly Color Teal = new Color(0.1f, 0.5f, 0.5f, 1f);
+
+	private static readonly Color Danger = new Color(0.55f, 0.16f, 0.2f, 1f);
+
+	private const float CardHeight = 200f;
+
 	private static ApplianceGUI _instance;
 
 	private Font _font;
@@ -116,6 +142,16 @@ public class ApplianceGUI : MonoBehaviour
 	private Text _status;
 
 	private Text _placeholder;
+
+	private Button _clearButton;
+
+	private Text _clearText;
+
+	private float _clearArmedUntil;
+
+	private Text _emptyHint;
+
+	private bool _loadoutDirty;
 
 	private ScrollRect _gridScroll;
 
@@ -169,6 +205,10 @@ public class ApplianceGUI : MonoBehaviour
 
 	private Locale _statusShownLocale;
 
+	private string _statusShownSelected;
+
+	private string _statusShownLoadout;
+
 	private bool _savedCursorVisible;
 
 	private CursorLockMode _savedCursorLock;
@@ -200,11 +240,13 @@ public class ApplianceGUI : MonoBehaviour
 			_instance = this;
 		}
 		SpawnService.RequestFinished += OnRequestFinished;
+		StartingLoadout.Changed += OnLoadoutChanged;
 	}
 
 	private void OnDestroy()
 	{
 		SpawnService.RequestFinished -= OnRequestFinished;
+		StartingLoadout.Changed -= OnLoadoutChanged;
 		if (_instance == this)
 		{
 			_instance = null;
@@ -214,6 +256,11 @@ public class ApplianceGUI : MonoBehaviour
 	private void OnRequestFinished(bool ok, string message)
 	{
 		ShowStatus(message);
+	}
+
+	private void OnLoadoutChanged()
+	{
+		_loadoutDirty = true;
 	}
 
 	private void Update()
@@ -243,6 +290,11 @@ public class ApplianceGUI : MonoBehaviour
 				Cursor.visible = true;
 				Cursor.lockState = CursorLockMode.None;
 				RedirectWheel();
+				if (_loadoutDirty)
+				{
+					ApplyLoadoutChange();
+				}
+				UpdateClearButton();
 				UpdateTooltip();
 				RenderPictures();
 				UpdateStatus();
@@ -277,6 +329,8 @@ public class ApplianceGUI : MonoBehaviour
 		Main.ShowMenu = true;
 		_root.SetActive(value: true);
 		HideTooltip();
+		StartingLoadout.RequestSync();
+		_loadoutDirty = false;
 		RefreshPrice();
 		Refresh(resetScroll: true);
 		_search.ActivateInputField();
@@ -418,8 +472,15 @@ public class ApplianceGUI : MonoBehaviour
 		{
 			Refresh(resetScroll: true);
 		});
+		_clearButton = MakeButton(w, "ClearLoadout", Width - 240f, 10f, 168f, 44f, Danger, out _clearText, 16);
+		_clearText.text = L10n.T("Clear loadout");
+		_clearText.resizeTextForBestFit = true;
+		_clearText.resizeTextMinSize = 11;
+		_clearText.resizeTextMaxSize = 16;
+		_clearButton.onClick.AddListener(ClearLoadoutClicked);
+		_clearButton.gameObject.SetActive(value: false);
 		Text closeText;
-		Button close = MakeButton(w, "Close", Width - 60f, 10f, 44f, 44f, new Color(0.55f, 0.16f, 0.2f, 1f), out closeText, 24);
+		Button close = MakeButton(w, "Close", Width - 60f, 10f, 44f, 44f, Danger, out closeText, 24);
 		closeText.text = "×";
 		close.onClick.AddListener(Close);
 		Place(Box(w, "HeaderLine", Lime), 0f, 64f, Width, 3f);
@@ -436,12 +497,16 @@ public class ApplianceGUI : MonoBehaviour
 		_gridScroll = MakeScroll(w, "Grid", 228f, 78f, 916f, 534f, out _gridContent);
 		_gridScroll.GetComponent<Image>().color = new Color(0.07f, 0.06f, 0.15f, 1f);
 		GridLayoutGroup grid = _gridContent.gameObject.AddComponent<GridLayoutGroup>();
-		grid.cellSize = new Vector2(138f, 172f);
+		grid.cellSize = new Vector2(138f, CardHeight);
 		grid.spacing = new Vector2(10f, 10f);
 		grid.padding = new RectOffset(10, 10, 10, 10);
 		grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
 		grid.constraintCount = 6;
 		_gridContent.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+		_emptyHint = MakeText(w, "LoadoutEmpty", 280f, 260f, 812f, 120f, 18, TextAnchor.MiddleCenter);
+		_emptyHint.text = L10n.T("Nothing here yet. Press \u201c+ Add to start\u201d on any card: every new run then starts with those blueprints, free.");
+		_emptyHint.color = new Color(1f, 1f, 1f, 0.7f);
+		_emptyHint.gameObject.SetActive(value: false);
 		_status = MakeText(w, "Status", 20f, 620f, Width - 40f, 32f, 16, TextAnchor.MiddleLeft);
 		foreach (SidebarCategory category in PickerCategories.Build())
 		{
@@ -591,6 +656,29 @@ public class ApplianceGUI : MonoBehaviour
 		priceText.resizeTextMaxSize = 14;
 		Text starText;
 		Button star = MakeButton(gameObject.transform, "Favourite", 106f, 4f, 28f, 28f, new Color(0f, 0f, 0f, 0.35f), out starText, 18);
+		GameObject badge = Place(Box(gameObject.transform, "LoadoutBadge", new Color(0.05f, 0.04f, 0.11f, 0.85f)), 9f, 100f, 48f, 22f);
+		badge.GetComponent<Image>().raycastTarget = false;
+		Text badgeText = MakeText(badge.transform, "Count", 0f, 0f, 48f, 22f, 14, TextAnchor.MiddleCenter);
+		badgeText.color = new Color(0.7f, 0.95f, 0.35f, 1f);
+		Text addText;
+		Button add = MakeButton(gameObject.transform, "AddToStart", 4f, 172f, 130f, 24f, Teal, out addText, 13);
+		addText.text = L10n.T("+ Add to start");
+		addText.resizeTextForBestFit = true;
+		addText.resizeTextMinSize = 9;
+		addText.resizeTextMaxSize = 13;
+		GameObject editRow = new GameObject("LoadoutEdit", typeof(RectTransform));
+		editRow.transform.SetParent(gameObject.transform, worldPositionStays: false);
+		Place(editRow, 4f, 172f, 130f, 24f);
+		Text minusText;
+		Button minus = MakeButton(editRow.transform, "Minus", 0f, 0f, 30f, 24f, Teal, out minusText, 16);
+		minusText.text = "−";
+		Text editCount = MakeText(editRow.transform, "Count", 32f, 0f, 36f, 24f, 15, TextAnchor.MiddleCenter);
+		Text plusText;
+		Button plus = MakeButton(editRow.transform, "Plus", 70f, 0f, 30f, 24f, Teal, out plusText, 16);
+		plusText.text = "+";
+		Text removeText;
+		Button remove = MakeButton(editRow.transform, "Remove", 102f, 0f, 28f, 24f, Danger, out removeText, 15);
+		removeText.text = "×";
 		Card card = new Card
 		{
 			Entry = entry,
@@ -600,8 +688,33 @@ public class ApplianceGUI : MonoBehaviour
 			Name = name,
 			Star = starText,
 			PriceTag = priceTag,
-			Price = priceText
+			Price = priceText,
+			AddButton = add,
+			EditRow = editRow,
+			MinusButton = minus,
+			PlusButton = plus,
+			RemoveButton = remove,
+			EditCount = editCount,
+			Badge = badge,
+			BadgeText = badgeText
 		};
+		add.onClick.AddListener(delegate
+		{
+			ChangeLoadout(card.Entry, 1);
+		});
+		plus.onClick.AddListener(delegate
+		{
+			ChangeLoadout(card.Entry, 1);
+		});
+		minus.onClick.AddListener(delegate
+		{
+			ChangeLoadout(card.Entry, -1);
+		});
+		remove.onClick.AddListener(delegate
+		{
+			RemoveFromLoadout(card.Entry);
+		});
+		UpdateLoadoutCard(card);
 		UpdateStar(card);
 		UpdateCardPrice(card, NativeMenu.SpawnAtOriginalPrice);
 		star.onClick.AddListener(delegate
@@ -635,6 +748,116 @@ public class ApplianceGUI : MonoBehaviour
 			}
 		};
 		return card;
+	}
+
+	/// <summary>Badge, add button or −/+ row of one card, for the current loadout and category.</summary>
+	private void UpdateLoadoutCard(Card card)
+	{
+		int count = StartingLoadout.Count(card.Entry.Id);
+		bool editing = _selected == PickerCategories.StartLoadout;
+		card.Badge.SetActive(count > 0);
+		card.BadgeText.text = "×" + count;
+		card.AddButton.gameObject.SetActive(!editing);
+		card.EditRow.SetActive(editing);
+		card.EditCount.text = count.ToString();
+	}
+
+	private void ChangeLoadout(PickerEntry entry, int delta)
+	{
+		string name = ApplianceRegistry.GetDisplayName(entry);
+		switch (StartingLoadout.Add(entry.Id, delta))
+		{
+		case StartingLoadout.Outcome.NoChannel:
+			ShowStatus(L10n.T("The host doesn't run the same version of this mod, so you can't spawn in this game."));
+			break;
+		case StartingLoadout.Outcome.Unchanged:
+			if (delta > 0)
+			{
+				ShowStatus(L10n.F("The starting loadout is full ({0} blueprints at most, {1} of each)", LoadoutList.MaxTotal, LoadoutList.MaxPerEntry));
+			}
+			break;
+		default:
+		{
+			int count = StartingLoadout.Count(entry.Id);
+			ShowStatus((count > 0) ? L10n.F("Added to the starting loadout: {0} (×{1})", name, count) : L10n.F("Removed from the starting loadout: {0}", name));
+			break;
+		}
+		}
+		ApplyLoadoutChange();
+	}
+
+	private void RemoveFromLoadout(PickerEntry entry)
+	{
+		if (StartingLoadout.Remove(entry.Id) == StartingLoadout.Outcome.NoChannel)
+		{
+			ShowStatus(L10n.T("The host doesn't run the same version of this mod, so you can't spawn in this game."));
+		}
+		else
+		{
+			ShowStatus(L10n.F("Removed from the starting loadout: {0}", ApplianceRegistry.GetDisplayName(entry)));
+		}
+		ApplyLoadoutChange();
+	}
+
+	/// <summary>Shows a loadout change (own, or the host's state arriving): badges, rows, sidebar count, category.</summary>
+	private void ApplyLoadoutChange()
+	{
+		_loadoutDirty = false;
+		if (_root == null)
+		{
+			return;
+		}
+		if (_selected == PickerCategories.StartLoadout)
+		{
+			Refresh(resetScroll: false);
+			return;
+		}
+		foreach (Card card in _cards)
+		{
+			UpdateLoadoutCard(card);
+		}
+		UpdateSidebar();
+	}
+
+	/// <summary>Clear-all needs a second click within 3 seconds.</summary>
+	private void ClearLoadoutClicked()
+	{
+		if (Time.unscaledTime < _clearArmedUntil)
+		{
+			_clearArmedUntil = 0f;
+			if (StartingLoadout.Clear() == StartingLoadout.Outcome.NoChannel)
+			{
+				ShowStatus(L10n.T("The host doesn't run the same version of this mod, so you can't spawn in this game."));
+			}
+			else
+			{
+				ShowStatus(L10n.T("Starting loadout cleared"));
+			}
+			ApplyLoadoutChange();
+		}
+		else
+		{
+			_clearArmedUntil = Time.unscaledTime + 3f;
+		}
+		UpdateClearButton();
+	}
+
+	private void UpdateClearButton()
+	{
+		if (_clearButton == null)
+		{
+			return;
+		}
+		bool show = _selected == PickerCategories.StartLoadout && _query.Length == 0 && StartingLoadout.Current.Total > 0;
+		if (_clearButton.gameObject.activeSelf != show)
+		{
+			_clearButton.gameObject.SetActive(show);
+		}
+		string label = (Time.unscaledTime < _clearArmedUntil) ? L10n.T("Click again to clear") : L10n.T("Clear loadout");
+		if (_clearText.text != label)
+		{
+			_clearText.text = label;
+		}
 	}
 
 	private static void UpdateStar(Card card)
@@ -709,6 +932,7 @@ public class ApplianceGUI : MonoBehaviour
 		foreach (Card card in _cards)
 		{
 			bool visible = ApplianceRegistry.MatchesSearch(card.Entry, _query) && PickerCategories.InCategory(card.Entry, _selected);
+			UpdateLoadoutCard(card);
 			card.Root.SetActive(visible);
 			if (visible)
 			{
@@ -731,6 +955,8 @@ public class ApplianceGUI : MonoBehaviour
 			HideTooltip();
 		}
 		UpdateSidebar();
+		_emptyHint.gameObject.SetActive(_selected == PickerCategories.StartLoadout && _query.Length == 0 && _visibleCount == 0);
+		UpdateClearButton();
 		if (resetScroll)
 		{
 			Canvas.ForceUpdateCanvases();
@@ -748,7 +974,7 @@ public class ApplianceGUI : MonoBehaviour
 			item.Button.interactable = !searching || item.Key == PickerCategories.All;
 			item.Background.color = ((item.Key == _selected) ? Lime : Blueprint);
 			item.Text.color = (item.Button.interactable ? Color.white : Muted);
-			bool always = item.Key == PickerCategories.All || item.Key == PickerCategories.Favourites;
+			bool always = item.Key == PickerCategories.All || item.Key == PickerCategories.Favourites || item.Key == PickerCategories.StartLoadout;
 			item.Button.gameObject.SetActive(always || item.Count > 0);
 		}
 	}
@@ -788,11 +1014,14 @@ public class ApplianceGUI : MonoBehaviour
 		string message = ((Time.unscaledTime < _statusUntil) ? _statusMessage : null) ?? "";
 		int total = ready ? ApplianceRegistry.Entries.Count : 0;
 		Locale locale = Localisation.CurrentLocale;
+		string loadout = (_selected == PickerCategories.StartLoadout) ? (StartingLoadout.Current.Total + (PickerNet.IsClient ? "c" : "")) : "";
 		if (_statusShownMessage != null && ready == _statusShownReady && message == _statusShownMessage && _query == _statusShownQuery
- && _visibleCount == _statusShownVisible && total == _statusShownTotal && locale == _statusShownLocale)
+ && _visibleCount == _statusShownVisible && total == _statusShownTotal && locale == _statusShownLocale && _selected == _statusShownSelected && loadout == _statusShownLoadout)
 		{
 			return;
 		}
+		_statusShownSelected = _selected;
+		_statusShownLoadout = loadout;
 		_statusShownMessage = message;
 		_statusShownReady = ready;
 		_statusShownQuery = _query;
@@ -804,8 +1033,21 @@ public class ApplianceGUI : MonoBehaviour
 			_status.text = L10n.T("Appliance list not loaded yet") + (string.IsNullOrEmpty(ApplianceRegistry.LastError) ? "" : (": " + ApplianceRegistry.LastError));
 			return;
 		}
-		string text = ((_query.Length > 0) ? L10n.F("{0} results for \"{1}\"", _visibleCount, _query) : L10n.F("Showing {0} / {1} items", _visibleCount, ApplianceRegistry.Entries.Count));
-		text = text + "   ·   " + L10n.T("Click a blueprint to spawn · ☆ favourite · F6 / Esc to close");
+		string text;
+		if (_query.Length > 0)
+		{
+			text = L10n.F("{0} results for \"{1}\"", _visibleCount, _query);
+		}
+		else if (_selected == PickerCategories.StartLoadout)
+		{
+			int blueprints = StartingLoadout.Current.Total;
+			text = PickerNet.IsClient ? L10n.F("Starting loadout (the host's, shared by every player): {0} free blueprints for every new run", blueprints) : L10n.F("Starting loadout: {0} free blueprints for every new run", blueprints);
+		}
+		else
+		{
+			text = L10n.F("Showing {0} / {1} items", _visibleCount, ApplianceRegistry.Entries.Count);
+		}
+		text = text + "   ·   " + L10n.T("Click a blueprint to spawn · ☆ favourite · + starting loadout · F6 / Esc to close");
 		if (message.Length > 0)
 		{
 			text = message + "      " + text;
@@ -1001,6 +1243,18 @@ public class ApplianceGUI : MonoBehaviour
 		_tooltipPinned = true;
 		PlaceTooltip(screenPoint);
 	}
+
+	internal void TestHideTooltip()
+	{
+		HideTooltip();
+	}
+
+	internal void TestClickClear()
+	{
+		ClearLoadoutClicked();
+	}
+
+	internal bool EmptyHintShown => _emptyHint != null && _emptyHint.gameObject.activeSelf;
 
 	internal void TestRenderAllPictures(int budgetMs)
 	{

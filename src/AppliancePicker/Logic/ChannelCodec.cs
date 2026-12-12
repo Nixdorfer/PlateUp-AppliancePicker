@@ -14,6 +14,22 @@ public sealed class PickerRequest
 
 	public const string OpTrash = "trash";
 
+	/// <summary>Starting loadout: add Count copies of Id (negative removes).</summary>
+	public const string OpLoadoutAdd = "lo_add";
+
+	/// <summary>Starting loadout: set the copies of Id to Count (0 removes it).</summary>
+	public const string OpLoadoutSet = "lo_set";
+
+	public const string OpLoadoutClear = "lo_clear";
+
+	/// <summary>Starting loadout: only send the current loadout back.</summary>
+	public const string OpLoadoutGet = "lo_get";
+
+	public static bool IsLoadoutOp(string op)
+	{
+		return op == OpLoadoutAdd || op == OpLoadoutSet || op == OpLoadoutClear || op == OpLoadoutGet;
+	}
+
 	public string Op = "";
 
 	public string RequestId = "";
@@ -38,6 +54,9 @@ public sealed class PickerRequest
 
 	/// <summary>Trash zone: refund the purchase cost of what is removed.</summary>
 	public bool Refund;
+
+	/// <summary>Starting loadout: number of copies (add: delta, set: new count).</summary>
+	public int Count;
 }
 
 /// <summary>The host's answer, broadcast to every player; each player only reacts to its own RequestId.</summary>
@@ -50,6 +69,11 @@ public sealed class PickerResult
 	public bool Ok;
 
 	public string Message = "";
+
+	/// <summary>The host's starting loadout (LoadoutList text) is attached; every player adopts it.</summary>
+	public bool HasLoadout;
+
+	public string Loadout = "";
 }
 
 /// <summary>
@@ -74,20 +98,26 @@ public static class ChannelCodec
 			["y"] = F(r.Y),
 			["z"] = F(r.Z),
 			["size"] = F(r.Size),
-			["refund"] = r.Refund ? "1" : "0"
+			["refund"] = r.Refund ? "1" : "0",
+			["n"] = I(r.Count)
 		});
 	}
 
 	public static string Encode(PickerResult r)
 	{
-		return Join(new Dictionary<string, string>
+		Dictionary<string, string> map = new Dictionary<string, string>
 		{
 			["k"] = "res",
 			["rid"] = r.RequestId,
 			["pid"] = I(r.PlayerId),
 			["ok"] = r.Ok ? "1" : "0",
 			["msg"] = r.Message
-		});
+		};
+		if (r.HasLoadout)
+		{
+			map["lo"] = r.Loadout ?? "";
+		}
+		return Join(map);
 	}
 
 	public static bool TryDecodeRequest(string text, out PickerRequest request)
@@ -108,7 +138,8 @@ public static class ChannelCodec
 			Y = ToFloat(Get(map, "y")),
 			Z = ToFloat(Get(map, "z")),
 			Size = ToFloat(Get(map, "size")),
-			Refund = Get(map, "refund") == "1"
+			Refund = Get(map, "refund") == "1",
+			Count = ToInt(Get(map, "n"))
 		};
 		return request.Op.Length > 0;
 	}
@@ -125,7 +156,9 @@ public static class ChannelCodec
 			RequestId = Get(map, "rid"),
 			PlayerId = ToInt(Get(map, "pid")),
 			Ok = Get(map, "ok") == "1",
-			Message = Get(map, "msg")
+			Message = Get(map, "msg"),
+			HasLoadout = map.ContainsKey("lo"),
+			Loadout = Get(map, "lo")
 		};
 		return true;
 	}

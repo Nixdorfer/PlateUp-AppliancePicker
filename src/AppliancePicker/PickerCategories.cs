@@ -15,7 +15,7 @@ public sealed class SidebarCategory
 
 /// <summary>
 /// The sidebar, shared by the F6 window and the pause menu:
-/// All · Favourites · Ingredients · Kitchen · Automation · Dining · Research · one entry per decoration series ·
+/// All · Favourites · Starting loadout · Ingredients · Kitchen · Automation · Dining · Research · one entry per decoration series ·
 /// Other decorations · Beautify (wallpapers and floors).
 /// </summary>
 public static class PickerCategories
@@ -23,6 +23,9 @@ public static class PickerCategories
 	public const string All = "All";
 
 	public const string Favourites = "Favourites";
+
+	/// <summary>Blueprints every new run starts with (see StartingLoadout).</summary>
+	public const string StartLoadout = "StartLoadout";
 
 	private static readonly Dictionary<DecorationType, string> SeriesFallbackChinese = new Dictionary<DecorationType, string>
 	{
@@ -82,6 +85,8 @@ public static class PickerCategories
 			return L10n.T("All");
 		case Favourites:
 			return L10n.T("Favourites");
+		case StartLoadout:
+			return L10n.T("Starting Loadout");
 		case "Ingredients":
 			return L10n.T("Ingredients");
 		case "Kitchen":
@@ -104,7 +109,7 @@ public static class PickerCategories
 		return key;
 	}
 
-	/// <summary>Every sidebar key in display order, series included (empty ones are hidden by the UI).</summary>
+	/// <summary>Every sidebar key in display order, series included (empty ones are hidden by the UI). All, Favourites and Starting loadout are F6-window only.</summary>
 	public static List<SidebarCategory> Build(bool includeAllAndFavourites = true)
 	{
 		List<string> keys = new List<string>();
@@ -112,6 +117,7 @@ public static class PickerCategories
 		{
 			keys.Add(All);
 			keys.Add(Favourites);
+			keys.Add(StartLoadout);
 		}
 		keys.AddRange(new string[5] { "Ingredients", "Kitchen", "Automation", "Dining", "Research" });
 		keys.AddRange(SeriesOrder().Select((string s) => CatalogRules.CategoryKey(PickerGroup.Series, s)));
@@ -132,6 +138,8 @@ public static class PickerCategories
 			return true;
 		case Favourites:
 			return ApplianceRegistry.IsFavourite(entry.Id);
+		case StartLoadout:
+			return Net.StartingLoadout.Count(entry.Id) > 0;
 		default:
 			return entry.CategoryKey == key;
 		}

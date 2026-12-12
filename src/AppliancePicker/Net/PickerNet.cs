@@ -154,6 +154,8 @@ public class PickerChannelView : ResponsiveObjectView<AchievementDistributionVie
 		base.Initialise();
 		_initialised = true;
 		SetCurrent(this);
+		// A player who joins someone else's game fetches the host's starting loadout.
+		StartingLoadout.RequestSync();
 	}
 
 	public override void Remove()
@@ -250,6 +252,16 @@ public class PickerRequestHandler : ViewSystemBase, IModSystem, IHandleStateUpda
 
 	protected override void OnUpdate()
 	{
+		if (StartingLoadout.TakeBroadcast())
+		{
+			Reply(new PickerResult
+			{
+				RequestId = "",
+				Ok = true,
+				HasLoadout = true,
+				Loadout = StartingLoadout.Local.Encode()
+			});
+		}
 		int handled = 0;
 		while (_inbox.Count > 0 && handled++ < MaxPerFrame)
 		{
@@ -265,7 +277,15 @@ public class PickerRequestHandler : ViewSystemBase, IModSystem, IHandleStateUpda
 			};
 			try
 			{
-				result.Message = Execute(request);
+				if (PickerRequest.IsLoadoutOp(request.Op))
+				{
+					result.Loadout = StartingLoadout.HostExecute(request);
+					result.HasLoadout = true;
+				}
+				else
+				{
+					result.Message = Execute(request);
+				}
 				result.Ok = true;
 			}
 			catch (Exception ex)
