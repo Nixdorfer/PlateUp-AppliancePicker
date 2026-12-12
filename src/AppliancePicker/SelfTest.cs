@@ -1809,6 +1809,12 @@ public class SelfTest : MonoBehaviour
 				Check("letters inside: never on an occupied tile (TileManager)", keys.All(((int x, int z) k) => tm.GetOccupant(new Vector3(k.x, 0f, k.z)) == default(Entity)));
 				Check("letters inside: only floor the players can walk to from the door (TileManager)", reach.Count > 1 && keys.All(reach.Contains), reach.Count + " walkable; not: " + string.Join(" ", keys.Where(((int x, int z) k) => !reach.Contains(k)).Select(((int x, int z) k) => k.ToString()).ToArray()));
 			});
+			// With letters outside, the two delivery rows in front ARE the door tiles: the outside stage only gets
+			// tiles of its own when letters go inside, so the fallback is checked here.
+			Step("outside fallback", delegate
+			{
+				OutsideFallbackChecks(placer);
+			});
 		}
 		finally
 		{
@@ -1877,7 +1883,7 @@ public class SelfTest : MonoBehaviour
 		});
 		List<(int x, int z)> keys = spots.Select((SpawnPlacer.Spot s) => PlacementPlanner.Key(s.Position.x, s.Position.z)).ToList();
 		string where = string.Join(" ", spots.Select((SpawnPlacer.Spot s, int i) => keys[i].x + "," + keys[i].z + ":" + s.Kind.ToString().Substring(0, 3)).ToArray());
-		Info("door placement: walkable from the door before spawning (TileManager): " + reachBefore.Count + " tiles; " + DescribeTiles(tm, new (int x, int z)[1] { entrance }.Concat(Neighbours(entrance))));
+		Info("door placement: walkable from the door before spawning (TileManager): " + reachBefore.Count + " tiles; door area: " + DescribeTiles(tm, new (int x, int z)[1] { entrance }.Concat(Neighbours(entrance))));
 		Info("door placement: " + where);
 		Check("door placement: " + total + " items placed", spots.Count == total && created.Count == total, spots.Count + " spots, " + created.Count + " entities");
 		List<string> stacked = keys.GroupBy(((int x, int z) k) => k).Where((IGrouping<(int x, int z), (int x, int z)> g) => g.Count() > 1).Select((IGrouping<(int x, int z), (int x, int z)> g) => g.Key + "x" + g.Count()).ToList();
@@ -1979,13 +1985,6 @@ public class SelfTest : MonoBehaviour
 		{
 			yield return null;
 		}
-		if (InRestaurant(out em))
-		{
-			Step("outside fallback", delegate
-			{
-				OutsideFallbackChecks(placer);
-			});
-		}
 	}
 
 	/// <summary>
@@ -2063,10 +2062,21 @@ public class SelfTest : MonoBehaviour
 			Vector3 v = new Vector3(t.x, 0f, t.z);
 			CLayoutRoomTile tile = tm.GetTile(v);
 			string reach = (first.HasValue ? (" reach " + tm.CanReach(new Vector3(first.Value.x, 0f, first.Value.z), v)) : "");
-			parts.Add(t.x + "," + t.z + " " + tile.Type + " room " + tile.RoomID + " occ " + (tm.GetOccupant(v) != default(Entity)) + reach);
+			Entity occupant = tm.GetOccupant(v);
+			string occ = (occupant == default(Entity)) ? "free" : (OccupantName(tm.EntityManager, occupant) + (tm.EntityManager.HasComponent<CAllowPlacingOver>(occupant) ? " (place-over)" : ""));
+			parts.Add(t.x + "," + t.z + " " + tile.Type + " " + occ + reach);
 			first = first ?? t;
 		}
 		return string.Join(" | ", parts.ToArray());
+	}
+
+	private static string OccupantName(EntityManager em, Entity e)
+	{
+		if (em.HasComponent<CAppliance>(e) && GameData.Main.TryGet<Appliance>(em.GetComponentData<CAppliance>(e).ID, out var appliance, warn_if_fail: false))
+		{
+			return appliance.name;
+		}
+		return "entity " + e.Index;
 	}
 
 	private static IEnumerable<(int x, int z)> Neighbours((int x, int z) t)
@@ -2095,8 +2105,18 @@ public class SelfTest : MonoBehaviour
 	}
 
 	/// <summary>
+	/// The game's TileManager has an occupant on the tile (Default layer) that is not one the game lets you place over
+	/// (CAllowPlacingOver: e.g. markers in front of the door, which players walk over).
+	/// </summary>
+	private static bool BlocksWalking(TileManager tm, Vector3 position)
+	{
+		Entity occupant = tm.GetOccupant(position);
+		return occupant != default(Entity) && !tm.EntityManager.HasComponent<CAllowPlacingOver>(occupant);
+	}
+
+	/// <summary>
 	/// Room tiles walkable from <paramref name="start" /> by the game's own rules: a step needs TileManager.CanReach
-	/// between the two tiles and no occupant (Default layer) on the next one.
+	/// between the two tiles and no blocking occupant (see <see cref="BlocksWalking" />) on the next one.
 	/// </summary>
 	private static HashSet<(int x, int z)> GameReachable(TileManager tm, (int x, int z) start)
 	{
@@ -2109,7 +2129,7 @@ public class SelfTest : MonoBehaviour
 			foreach ((int x, int z) next in Neighbours(tile))
 			{
 				Vector3 position = new Vector3(next.x, 0f, next.z);
-				if (seen.Contains(next) || tm.GetTile(position).Type == Kitchen.Layouts.RoomType.NoRoom || tm.GetOccupant(position) != default(Entity) || !tm.CanReach(new Vector3(tile.x, 0f, tile.z), position))
+				if (seen.Contains(next) || tm.GetTile(position).Type == Kitchen.Layouts.RoomType.NoRoom || BlocksWalking(tm, position) || !tm.CanReach(new Vector3(tile.x, 0f, tile.z), position))
 				{
 					continue;
 				}
