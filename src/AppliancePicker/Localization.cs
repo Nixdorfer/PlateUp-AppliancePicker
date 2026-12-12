@@ -77,7 +77,16 @@ public static class L10n
 		["Nothing here yet. Press \u201c+ Add to start\u201d on any card: every new run then starts with those blueprints, free."] = "这里还没有内容。在任意卡片上点击「+ 添至开局」，之后每次新开局都会免费获得这些蓝图。",
 		["Starting loadout: {0} free blueprints for every new run"] = "开局配置：每次新开局免费获得 {0} 张蓝图",
 		["Starting loadout (the host's, shared by every player): {0} free blueprints for every new run"] = "开局配置（主机的，所有玩家共享）：每次新开局免费获得 {0} 张蓝图",
-		["Click a blueprint to spawn · ☆ favourite · + starting loadout · F6 / Esc to close"] = "点击蓝图生成 · ☆ 收藏 · + 添至开局 · F6 / Esc 关闭"
+		["Click a blueprint to spawn · ☆ favourite · + starting loadout · F6 / Esc to close"] = "点击蓝图生成 · ☆ 收藏 · + 添至开局 · F6 / Esc 关闭",
+		["Blueprint spawned: {0}"] = "已生成蓝图：{0}",
+		["Spawned: {0}"] = "已生成：{0}",
+		["(at the door)"] = "（门口）",
+		["(inside, the door area is full)"] = "（室内空地，门口已满）",
+		["(outside, no free tile left near the door)"] = "（门外，门口和室内都已无空位）",
+		["(next to you)"] = "（你身旁）",
+		["(inside)"] = "（室内）",
+		["(next to another player)"] = "（其他玩家身旁）",
+		["(next to {0})"] = "（{0}身旁）"
 	};
 
 	/// <summary>True when the game's interface language is Chinese (Simplified or Traditional).</summary>

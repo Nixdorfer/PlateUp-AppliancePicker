@@ -1027,9 +1027,14 @@ public class SelfTest : MonoBehaviour
 	/// <summary>Offscreen render of the window (works without a visible screen), plus a normal screen capture when possible.</summary>
 	private IEnumerator Capture(string name)
 	{
+		return CaptureCanvas(_gui.RootObject.GetComponent<Canvas>(), name);
+	}
+
+	/// <summary>Renders one overlay canvas offscreen to NAME.png, plus the real screen to NAME_screen.png.</summary>
+	private IEnumerator CaptureCanvas(Canvas canvas, string name)
+	{
 		Step("capture " + name, delegate
 		{
-			Canvas canvas = _gui.RootObject.GetComponent<Canvas>();
 			int width = 1920;
 			int height = 1080;
 			RenderTexture rt = new RenderTexture(width, height, 24);
@@ -1223,9 +1228,9 @@ public class SelfTest : MonoBehaviour
 				return;
 			}
 			Vector3 door = em.GetComponentData<CFrontDoorMarker>(layout.GetSingletonEntity()).Location;
-			int doorX = Mathf.RoundToInt(door.x);
-			int outsideZ = Mathf.RoundToInt(door.z) - 1;
-			List<Vector2Int> lane = tiles.Where((Vector2Int t) => (t.x == doorX || t.x == doorX + 1) && t.y <= outsideZ && t.y >= outsideZ - 4).ToList();
+			// Same lane SpawnPlacer keeps free (the starting loadout is placed by SpawnPlacer).
+			(int x, int z) doorKey = PlacementPlanner.Key(door.x, door.z);
+			List<Vector2Int> lane = tiles.Where((Vector2Int t) => PlacementPlanner.InDoorLane((t.x, t.y), doorKey)).ToList();
 			Check("starting loadout: door lane kept free", lane.Count == 0, string.Join(" ", lane.Select((Vector2Int t) => t.ToString()).ToArray()));
 		}
 	}
@@ -1524,6 +1529,12 @@ public class SelfTest : MonoBehaviour
 				Check("wallpaper roll exists", after2 > decorBefore, decorBefore + " -> " + after2);
 			}
 		}
+		yield return DoorPlacementChecks();
+		if (!InRestaurant(out em))
+		{
+			Skip("request channel loop-back", "left the restaurant");
+			yield break;
+		}
 		if (PickerChannelView.Current == null)
 		{
 			Check("request channel view exists", ok: false, "no PickerChannelView");
@@ -1538,12 +1549,17 @@ public class SelfTest : MonoBehaviour
 		int beltBefore = CountLetters(em, belt.Id);
 		int handledBefore = PickerRequestHandler.Handled;
 		PickerResult received = null;
+		PickerResult notice = null;
 		string rid = PickerNet.NewRequestId();
 		Action<PickerResult> listener = delegate(PickerResult r)
 		{
 			if (r.RequestId == rid)
 			{
 				received = r;
+			}
+			if (r.HasNotice && r.NoticeId == belt.Id)
+			{
+				notice = r;
 			}
 		};
 		PickerChannelView.ResultReceived += listener;
@@ -1570,6 +1586,7 @@ public class SelfTest : MonoBehaviour
 		}
 		Check("request channel loop-back: host handled the request", PickerRequestHandler.Handled > handledBefore);
 		Check("request channel loop-back: reply received", received != null && received.Ok, (received == null) ? "no reply" : received.Message);
+		Check("request channel loop-back: spawn notice broadcast (toast on every player)", notice != null && notice.NoticeCount == 1, (notice == null) ? "no notice" : ((Placement)notice.NoticePlace + " seq " + notice.NoticeSeq));
 		if (InRestaurant(out em))
 		{
 			int beltAfter = CountLetters(em, belt.Id);
@@ -1688,5 +1705,160 @@ public class SelfTest : MonoBehaviour
 				UnityEngine.Object.Destroy(rt);
 			}
 		});
+	}
+	// ---------------------------------------------------------------- door placement and toasts
+
+	/// <summary>
+	/// Spawns 6 single Hob blueprints and one batch in the same frame (at least 12, enough to fill the door area and
+	/// overflow inside): every item on its own tile, none on an occupied tile, nearest to the door first, the rest
+	/// inside. Then the toasts: top-right, full opacity at once, fading, gone after 3 s, not overlapping, no input.
+	/// The spawned letters are removed again at the end.
+	/// </summary>
+	private IEnumerator DoorPlacementChecks()
+	{
+		World world = World.DefaultGameObjectInjectionWorld;
+		SpawnPlacer placer = SpawnPlacer.For(world);
+		PickerEntry hob = Find("Hob");
+		if (placer == null || hob == null || !InRestaurant(out var em))
+		{
+			Check("door placement: placer and Hob available", ok: false, "placer " + (placer != null) + ", hob " + (hob != null));
+			yield break;
+		}
+		bool hasDoor = placer.HasDoor;
+		Check("door placement: restaurant has a front door", hasDoor);
+		if (!hasDoor)
+		{
+			yield break;
+		}
+		Vector3 door = placer.FrontDoor;
+		Vector3 outsideDoor = door - new Vector3(0f, 0f, 1f);
+		// Toasts of earlier checks would push these into the queue: start with an empty list.
+		float clearUntil = Time.unscaledTime + ToastTiming.Lifetime + 1f;
+		while ((SpawnToast.Active.Count > 0 || SpawnToast.Waiting > 0) && Time.unscaledTime < clearUntil)
+		{
+			yield return null;
+		}
+		HashSet<(int x, int z)> before = placer.OccupiedTiles();
+		int freeDoor = placer.FreeDoorTiles();
+		const int singles = 6;
+		int batch = Mathf.Clamp(freeDoor + 3 - singles, 6, 90);
+		int total = singles + batch;
+		int shownBefore = SpawnToast.Shown;
+		float spawnedAt = Time.unscaledTime;
+		List<SpawnPlacer.Spot> spots = new List<SpawnPlacer.Spot>();
+		List<Entity> created = new List<Entity>();
+		int batchKinds = 0;
+		Info("door placement: door " + door + ", " + freeDoor + " free door tiles, spawning " + singles + " + " + batch + " in one frame");
+		Step("door placement: spawn", delegate
+		{
+			string error;
+			for (int i = 0; i < singles; i++)
+			{
+				Check("door placement: single spawn " + (i + 1), SpawnService.Spawn(hob, originalPrice: false, out error) == SpawnService.Outcome.Spawned, error);
+				spots.AddRange(SpawnService.LastSpots);
+				created.AddRange(SpawnService.LastEntities);
+			}
+			Check("door placement: batch spawn ×" + batch, SpawnService.Spawn(hob, originalPrice: false, batch, out error) == SpawnService.Outcome.Spawned, error);
+			spots.AddRange(SpawnService.LastSpots);
+			created.AddRange(SpawnService.LastEntities);
+			batchKinds = PlacementPlanner.Summarise(SpawnService.LastSpots.Select((SpawnPlacer.Spot s) => s.Kind)).Count;
+		});
+		List<(int x, int z)> keys = spots.Select((SpawnPlacer.Spot s) => PlacementPlanner.Key(s.Position.x, s.Position.z)).ToList();
+		string where = string.Join(" ", spots.Select((SpawnPlacer.Spot s, int i) => keys[i].x + "," + keys[i].z + ":" + s.Kind.ToString()[0]).ToArray());
+		Info("door placement: " + where);
+		Check("door placement: " + total + " items placed", spots.Count == total && created.Count == total, spots.Count + " spots, " + created.Count + " entities");
+		List<string> stacked = keys.GroupBy(((int x, int z) k) => k).Where((IGrouping<(int x, int z), (int x, int z)> g) => g.Count() > 1).Select((IGrouping<(int x, int z), (int x, int z)> g) => g.Key + "x" + g.Count()).ToList();
+		Check("door placement: every item on its own tile", stacked.Count == 0, string.Join(" ", stacked.ToArray()));
+		List<(int x, int z)> onOccupied = keys.Where(((int x, int z) k) => before.Contains(k)).ToList();
+		Check("door placement: never on a tile that already had furniture / a letter", onOccupied.Count == 0, string.Join(" ", onOccupied.Select(((int x, int z) k) => k.ToString()).ToArray()));
+		int doorCount = Math.Min(freeDoor, total);
+		// The game's "letters spawn inside" option: the post tiles are inside near the players, in the game's order.
+		bool lettersInside = Preferences.Get<bool>(Pref.LettersSpawnInside);
+		Placement postKind = lettersInside ? Placement.Indoors : Placement.Door;
+		Check("door placement: the first " + doorCount + " on the post tiles (" + postKind + ")", spots.Take(doorCount).All((SpawnPlacer.Spot s) => s.Kind == postKind), where);
+		if (lettersInside)
+		{
+			Info("door placement: the game's \"letters spawn inside\" option is on; door distance checks skipped");
+		}
+		List<float> doorDistances = spots.Where((SpawnPlacer.Spot s) => s.Kind == Placement.Door).Select((SpawnPlacer.Spot s) => PlacementPlanner.DistanceSq(PlacementPlanner.Key(s.Position.x, s.Position.z), outsideDoor.x, outsideDoor.z)).ToList();
+		bool nearestFirst = doorDistances.Count > 0 && doorDistances.Zip(doorDistances.Skip(1), (float a, float b) => a <= b + 0.01f).All((bool ok) => ok);
+		Check("door placement: nearest to the door first", lettersInside || nearestFirst, (doorDistances.Count > 0) ? ("first " + Mathf.Sqrt(doorDistances[0]).ToString("0.0") + " tiles from the door") : "no door tile");
+		List<SpawnPlacer.Spot> overflow = spots.Skip(doorCount).ToList();
+		Check("door placement: overflow (" + overflow.Count + ") on free floor inside", overflow.Count >= 3 && overflow.All((SpawnPlacer.Spot s) => s.Kind == Placement.Inside && placer.IsInsideTile(s.Position)), string.Join(" ", overflow.Select((SpawnPlacer.Spot s) => s.Kind + "@" + s.Position).ToArray()));
+		// Only when the door area had room: the first item must be right in front of the door (where the player is
+		// does not matter).
+		Check("door placement: first item right at the door (not at the player)", freeDoor == 0 || lettersInside || (spots.Count > 0 && spots[0].Kind == Placement.Door && Vector3.Distance(spots[0].Position, outsideDoor) <= 3f), (spots.Count == 0) ? "none" : (spots[0].Kind + "@" + spots[0].Position + ", player " + PlayerUpdatePatch.LocalPlayerPosition));
+		// Toasts: one per single spawn, one per kind of place for the batch.
+		IReadOnlyList<SpawnToast.Toast> toasts = SpawnToast.Active;
+		Check("toast: one per spawn (batch: one per place, ×N)", SpawnToast.Shown - shownBefore == singles + batchKinds, (SpawnToast.Shown - shownBefore) + " shown");
+		SpawnToast.Toast newest = (toasts.Count > 0) ? toasts[toasts.Count - 1] : null;
+		Check("toast: full opacity at once (no fade-in)", newest != null && newest.Group.alpha == 1f, (newest == null) ? "no toast" : newest.Group.alpha.ToString());
+		Check("toast: localised text", newest != null && newest.Label.text.Contains(ApplianceRegistry.GetDisplayName(hob)) && newest.Label.text.Contains("×"), (newest == null) ? "" : newest.Label.text);
+		Canvas toastCanvas = SpawnToast.Canvas;
+		Check("toast: never takes input (no raycaster, no raycast targets)", toastCanvas != null && toastCanvas.GetComponent<UnityEngine.UI.GraphicRaycaster>() == null && toastCanvas.GetComponentsInChildren<UnityEngine.UI.Graphic>(includeInactive: true).All((UnityEngine.UI.Graphic g) => !g.raycastTarget));
+		yield return new WaitForSecondsRealtime(1f);
+		toasts = SpawnToast.Active;
+		List<Rect> rects = toasts.Select((SpawnToast.Toast t) => ScreenRect(t.Rect)).ToList();
+		if (rects.Count > 0)
+		{
+			Rect top = rects[0];
+			Check("toast: top-right corner", top.xMax >= Screen.width * 0.97f && top.yMax >= Screen.height * 0.93f && top.xMin > Screen.width * 0.5f, top.ToString() + " screen " + Screen.width + "x" + Screen.height);
+		}
+		bool overlap = false;
+		for (int i = 0; i < rects.Count; i++)
+		{
+			for (int j = i + 1; j < rects.Count; j++)
+			{
+				overlap |= rects[i].Overlaps(rects[j]);
+			}
+		}
+		Check("toast: " + rects.Count + " stacked toasts never overlap", rects.Count > 1 && !overlap, string.Join(" ", rects.Select((Rect r) => r.yMin.ToString("0")).ToArray()));
+		if (toastCanvas != null)
+		{
+			yield return CaptureCanvas(toastCanvas, "toast");
+		}
+		while (Time.unscaledTime < spawnedAt + 2.75f)
+		{
+			yield return null;
+		}
+		float alpha = (newest != null && newest.Root != null) ? newest.Group.alpha : -1f;
+		Check("toast: fading out near the end", alpha > 0f && alpha < 1f, alpha.ToString("0.00"));
+		while (Time.unscaledTime < spawnedAt + ToastTiming.Lifetime + 0.3f)
+		{
+			yield return null;
+		}
+		int left = SpawnToast.Active.Count((SpawnToast.Toast t) => t.Born <= spawnedAt + 0.05f);
+		Check("toast: gone after 3 s", left == 0 && (newest == null || newest.Root == null), left + " left");
+		if (InRestaurant(out em))
+		{
+			int exist = created.Count((Entity e) => em.Exists(e) && PlacementPlanner.Key(em.GetComponentData<CPosition>(e).Position.x, em.GetComponentData<CPosition>(e).Position.z) == keys[created.IndexOf(e)]);
+			Check("door placement: letters exist where they were placed", exist == created.Count, exist + " / " + created.Count);
+			// The game's own tile manager (rebuilt every frame) must have every letter registered on its tile.
+			List<(int x, int z)> unregistered = keys.Where(((int x, int z) k) => placer.GameOccupant(new Vector3(k.x, 0f, k.z)) == default(Entity)).ToList();
+			Check("door placement: the game's TileManager sees every tile as taken", unregistered.Count == 0, unregistered.Count + " not registered: " + string.Join(" ", unregistered.Select(((int x, int z) k) => k.ToString()).ToArray()));
+			Check("door placement: door area used up by exactly these items", placer.FreeDoorTiles() == Math.Max(0, freeDoor - doorCount), placer.FreeDoorTiles() + " free, expected " + Math.Max(0, freeDoor - doorCount));
+			int removed = 0;
+			foreach (Entity e in created)
+			{
+				if (em.Exists(e))
+				{
+					em.DestroyEntity(e);
+					removed++;
+				}
+			}
+			Info("door placement: removed the " + removed + " test letters");
+		}
+		for (int f = 0; f < 10; f++)
+		{
+			yield return null;
+		}
+	}
+
+	/// <summary>Screen rectangle of an overlay-canvas element (pixels, origin bottom-left).</summary>
+	private static Rect ScreenRect(RectTransform rect)
+	{
+		Vector3[] corners = new Vector3[4];
+		rect.GetWorldCorners(corners);
+		return Rect.MinMaxRect(corners[0].x, corners[0].y, corners[2].x, corners[2].y);
 	}
 }

@@ -134,6 +134,8 @@ public class PickerChannelView : ResponsiveObjectView<AchievementDistributionVie
 
 	private bool _initialised;
 
+	private int _lastNotice;
+
 	/// <summary>Routes our requests to PickerRequestHandler instead of the vanilla nameplate handler.</summary>
 	public override Type ResponseType => typeof(PickerRequestChannel);
 
@@ -208,12 +210,43 @@ public class PickerChannelView : ResponsiveObjectView<AchievementDistributionVie
 	{
 		if (!string.IsNullOrEmpty(data.Achievement) && ChannelCodec.TryDecodeResult(data.Achievement, out var result))
 		{
+			if (result.HasNotice)
+			{
+				OnNotice(result);
+			}
 			ResultReceived?.Invoke(result);
+		}
+	}
+
+	/// <summary>
+	/// Another player's machine: the host spawned something, show the toast. The host shows its own toasts directly.
+	/// A notice seen before (repeated broadcast) is ignored. The host always follows its notices with a plain result,
+	/// so the update the view replays to a joining player is never a notice.
+	/// </summary>
+	private void OnNotice(PickerResult notice)
+	{
+		if (!PickerNet.IsClient)
+		{
+			return;
+		}
+		bool seen = notice.NoticeSeq != 0 && notice.NoticeSeq <= _lastNotice;
+		_lastNotice = Math.Max(_lastNotice, notice.NoticeSeq);
+		if (seen)
+		{
+			return;
+		}
+		try
+		{
+			SpawnService.ShowToast(notice.NoticeId, Math.Max(1, notice.NoticeCount), (Placement)notice.NoticePlace, notice.PlayerId);
+		}
+		catch (Exception ex)
+		{
+			Debug.LogWarning("[Dory's Appliance Picker] Spawn notice failed: " + ex.Message);
 		}
 	}
 }
 
-/// <summary>Host: receives requests, executes them at the requesting player's position and answers.</summary>
+/// <summary>Host: receives requests, executes them (spawns go to the front door, see SpawnPlacer), answers and broadcasts spawn notices.</summary>
 public class PickerRequestHandler : ViewSystemBase, IModSystem, IHandleStateUpdates
 {
 	private const int MaxPerFrame = 16;
@@ -297,6 +330,33 @@ public class PickerRequestHandler : ViewSystemBase, IModSystem, IHandleStateUpda
 			Handled++;
 			Reply(result);
 		}
+		// Spawn notices (this frame's spawns, the host's own included): every other player shows the toast too. They
+		// stay queued while there is no channel view (scene change), so none is lost.
+		if (HasView())
+		{
+			int notices = 0;
+			while (notices < MaxPerFrame && SpawnService.TakeNotice(out var notice))
+			{
+				Reply(notice);
+				notices++;
+			}
+			if (notices > 0)
+			{
+				// The view keeps the last update and replays it to a player who joins later: make that last update
+				// a plain result, so a joining player never gets an old notice (and needs no "replay" guess).
+				Reply(new PickerResult
+				{
+					RequestId = "",
+					Ok = true
+				});
+			}
+		}
+	}
+
+	private bool HasView()
+	{
+		using NativeArray<CLinkedView> views = _channel.ToComponentDataArray<CLinkedView>(Allocator.Temp);
+		return views.Length > 0;
 	}
 
 	private string Execute(PickerRequest request)
@@ -306,7 +366,7 @@ public class PickerRequestHandler : ViewSystemBase, IModSystem, IHandleStateUpda
 		{
 		case PickerRequest.OpSpawn:
 		case PickerRequest.OpDecor:
-			return SpawnService.ExecuteSpawn(base.EntityManager, request.Id, position, request.Paid);
+			return SpawnService.ExecuteSpawn(base.World, request.Id, position, request.Paid, request.Count, request.PlayerId);
 		case PickerRequest.OpTrash:
 		{
 			int removed = TrashZoneSystem.DeleteInZone(base.EntityManager, _appliances, _money, new Vector3(request.X, request.Y, request.Z), request.Size, request.Refund, out var refund);

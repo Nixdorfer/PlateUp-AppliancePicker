@@ -418,7 +418,7 @@ public class ApplianceGUI : MonoBehaviour
 	}
 
 	/// <summary>An OS font that covers both Latin and CJK text, so translated names never show as boxes.</summary>
-	private static Font LoadFont()
+	internal static Font LoadFont()
 	{
 		try
 		{

@@ -404,7 +404,7 @@ public static class NativeMenu
 		}
 	}
 
-	/// <summary>Spawns the blueprint (or wallpaper / floor) at the local player, free or at its original price; clients ask the host.</summary>
+	/// <summary>Spawns the blueprint (or wallpaper / floor) at the front door, free or at its original price; clients ask the host.</summary>
 	internal static SpawnService.Outcome Spawn(PickerEntry entry)
 	{
 		return SpawnService.Spawn(entry, SpawnAtOriginalPrice, out var _);
