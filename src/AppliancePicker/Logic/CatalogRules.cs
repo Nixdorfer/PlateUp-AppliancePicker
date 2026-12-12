@@ -43,8 +43,8 @@ public sealed class ApplianceFacts
 
 	public bool IsPlant;
 
-	/// <summary>Can be obtained in a normal run (shop, upgrade, enchantment, card, ingredient crate).</summary>
-	public bool Reachable;
+	/// <summary>Can appear as a blueprint in a normal run (see CatalogRules.BlueprintPool).</summary>
+	public bool InBlueprintPool;
 
 	/// <summary>Single ShoppingTags flag names, e.g. { "Basic", "Cooking" }. Empty for ShoppingTags.None.</summary>
 	public HashSet<string> ShoppingTags = new HashSet<string>();
@@ -66,6 +66,26 @@ public sealed class ApplianceFacts
 
 	/// <summary>Appliance.Layer as a string ("Default", "Wall", "Floor", "Ceiling").</summary>
 	public string Layer = "Default";
+}
+
+/// <summary>What the blueprint-pool rule needs to know about one appliance (see CatalogRules.BlueprintPool).</summary>
+public sealed class PoolSource
+{
+	public int Id;
+
+	public bool IsPurchasable;
+
+	public bool IsPurchasableAsUpgrade;
+
+	/// <summary>Appliance.RestrictedToSeason as Enum.ToString(): "Normal", "Halloween", "Christmas".</summary>
+	public string Season = "Normal";
+
+	public List<int> Upgrades = new List<int>();
+
+	public List<int> Enchantments = new List<int>();
+
+	/// <summary>Blueprints this appliance hands out while it stands in the restaurant (StartBonusEffect, CGrantsExtraBlueprint).</summary>
+	public List<int> GrantsBlueprints = new List<int>();
 }
 
 /// <summary>
@@ -120,6 +140,9 @@ public static class CatalogRules
 		"CGrantsExtraBlueprint", "CGrantsShopDiscount", "CRemovesShopBlueprint"
 	};
 
+	/// <summary>Hidden reason of appliances that the game never offers as a blueprint.</summary>
+	public const string NotInBlueprintPool = "not-in-blueprint-pool";
+
 	/// <summary>Null when the appliance is shown, otherwise a short reason ("no-name", "cosmetic", ...).</summary>
 	public static string HiddenReason(ApplianceFacts f)
 	{
@@ -147,9 +170,9 @@ public static class CatalogRules
 		{
 			return "junk-component";
 		}
-		if (!f.Reachable)
+		if (!f.InBlueprintPool)
 		{
-			return "unreachable";
+			return NotInBlueprintPool;
 		}
 		if (IsPureCosmetic(f))
 		{
@@ -253,34 +276,82 @@ public static class CatalogRules
 		return PickerGroup.Kitchen;
 	}
 
-	/// <summary>Everything reachable from <paramref name="roots" /> through <paramref name="next" /> (upgrades and enchantments).</summary>
-	public static HashSet<int> Closure(IEnumerable<int> roots, Func<int, IEnumerable<int>> next)
+	/// <summary>
+	/// Every way the game turns an appliance into a blueprint during a normal run (decompiled 2026-12-12):
+	/// <list type="bullet">
+	/// <item>Shop: Kitchen.ShopBuilder.CreateShopOptions adds an option for each appliance with
+	/// (IsPurchasable || IsPurchasableAsUpgrade) and RestrictedToSeason Normal or the current Seasons.GetSeason().
+	/// HandleNewShop, the blueprint desk (DeskIterateBlueprint), extra/starting blueprints and staples
+	/// (ShopEffect.AddStaple only tags an existing option, TagStaples) all pick from these options.</item>
+	/// <item>Research / enchanting desk: ImproveBlueprintAfterDuration replaces the blueprint in a cabinet with
+	/// Upgrades.Random() or Enchantments.Random(), so upgrades and enchantments of pool items are blueprints too.</item>
+	/// <item>Granted blueprints (CGrantsExtraBlueprint -> PostHelpers.CreateBlueprintLetter): StartBonusEffect of cards
+	/// and of appliances / garden plants (AppliesEffects), CGrantsExtraBlueprint with a fixed ID, the Christmas
+	/// conveyor / buffet statuses and the starting Booking Desk envelope (passed in as <paramref name="granted" />).</item>
+	/// </list>
+	/// Not blueprints, so not in the pool: appliance parcels (dish start providers via Item.DedicatedProvider, required
+	/// process appliances, weak variants, starting items, table/sink top-ups in GrantNecessaryAppliances).
+	/// Returns appliance ID -> how it gets into the pool ("shop", "upgrade", "enchantment", "granted").
+	/// </summary>
+	public static Dictionary<int, string> BlueprintPool(IEnumerable<PoolSource> appliances, IEnumerable<int> granted, string currentSeason)
 	{
-		HashSet<int> set = new HashSet<int>();
-		Queue<int> queue = new Queue<int>();
-		foreach (int root in roots)
+		Dictionary<int, PoolSource> byId = new Dictionary<int, PoolSource>();
+		foreach (PoolSource a in appliances)
 		{
-			if (set.Add(root))
+			if (a != null)
 			{
-				queue.Enqueue(root);
+				byId[a.Id] = a;
 			}
+		}
+		Dictionary<int, string> pool = new Dictionary<int, string>();
+		Queue<int> queue = new Queue<int>();
+		void Add(int id, string how)
+		{
+			if (id != 0 && byId.ContainsKey(id) && !pool.ContainsKey(id))
+			{
+				pool[id] = how;
+				queue.Enqueue(id);
+			}
+		}
+		foreach (PoolSource a in byId.Values)
+		{
+			if (InShopOptions(a, currentSeason))
+			{
+				Add(a.Id, "shop");
+			}
+		}
+		foreach (int id in granted ?? Enumerable.Empty<int>())
+		{
+			Add(id, "granted");
 		}
 		while (queue.Count > 0)
 		{
-			IEnumerable<int> children = next(queue.Dequeue());
-			if (children == null)
+			PoolSource a = byId[queue.Dequeue()];
+			foreach (int id in a.Upgrades)
 			{
-				continue;
+				Add(id, "upgrade");
 			}
-			foreach (int child in children)
+			foreach (int id in a.Enchantments)
 			{
-				if (set.Add(child))
-				{
-					queue.Enqueue(child);
-				}
+				Add(id, "enchantment");
+			}
+			foreach (int id in a.GrantsBlueprints)
+			{
+				Add(id, "granted");
 			}
 		}
-		return set;
+		return pool;
+	}
+
+	/// <summary>Same test as CreateShopOptions.CreateOptions.</summary>
+	public static bool InShopOptions(PoolSource a, string currentSeason)
+	{
+		if (a == null || !(a.IsPurchasable || a.IsPurchasableAsUpgrade))
+		{
+			return false;
+		}
+		string season = string.IsNullOrEmpty(a.Season) ? "Normal" : a.Season;
+		return season == "Normal" || season == currentSeason;
 	}
 
 	/// <summary>Wallpapers and floors that the shop would deliver (Decor.IsAvailable) and that can actually be drawn.</summary>

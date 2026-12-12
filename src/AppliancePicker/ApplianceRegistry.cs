@@ -41,7 +41,7 @@ public static class ApplianceRegistry
 
 	public static readonly HashSet<int> Favourites = new HashSet<int>();
 
-	/// <summary>Visible appliances (junk, unreachable and purely cosmetic ones removed), ordered by asset name.</summary>
+	/// <summary>Visible appliances (junk, not in the blueprint pool and purely cosmetic ones removed), ordered by asset name.</summary>
 	public static List<Appliance> All { get; private set; } = new List<Appliance>();
 
 	/// <summary>Visible wallpapers and floors.</summary>
@@ -52,6 +52,9 @@ public static class ApplianceRegistry
 
 	/// <summary>Why appliances were hidden (reason -> asset names), for the self-test and debugging.</summary>
 	public static Dictionary<string, List<string>> Hidden { get; private set; } = new Dictionary<string, List<string>>();
+
+	/// <summary>Blueprint pool of the last Build: appliance ID -> "shop" / "upgrade" / "enchantment" / "granted".</summary>
+	public static Dictionary<int, string> Pool { get; private set; } = new Dictionary<int, string>();
 
 	public static bool IsReady { get; private set; } = false;
 
@@ -289,76 +292,93 @@ public static class ApplianceRegistry
 		}
 	}
 
-	/// <summary>Appliances that can turn up in a normal run: shop blueprints, upgrades, enchantments, card rewards, ingredient crates.</summary>
-	public static HashSet<int> BuildReachable(GameData data)
+	/// <summary>Season the shop uses right now (Seasons.GetSeason(), by date), as Enum.ToString().</summary>
+	public static string CurrentSeason()
 	{
-		List<int> roots = new List<int>();
-		Dictionary<int, Appliance> byId = new Dictionary<int, Appliance>();
+		try
+		{
+			return Seasons.GetSeason().ToString();
+		}
+		catch (Exception)
+		{
+			return "Normal";
+		}
+	}
+
+	/// <summary>
+	/// Appliances the game can offer as a blueprint in a normal run, with how they get there.
+	/// The rule itself is CatalogRules.BlueprintPool; this only reads the game data.
+	/// </summary>
+	public static Dictionary<int, string> BuildBlueprintPool(GameData data)
+	{
+		List<PoolSource> sources = new List<PoolSource>();
+		List<int> granted = new List<int>();
 		foreach (Appliance a in data.Get<Appliance>())
 		{
 			if (a == null)
 			{
 				continue;
 			}
-			byId[a.ID] = a;
-			if (a.IsPurchasable || a.IsPurchasableAsUpgrade || a.IsAnUpgrade)
+			PoolSource source = new PoolSource
 			{
-				roots.Add(a.ID);
+				Id = a.ID,
+				IsPurchasable = a.IsPurchasable,
+				IsPurchasableAsUpgrade = a.IsPurchasableAsUpgrade,
+				Season = a.RestrictedToSeason.ToString()
+			};
+			source.Upgrades.AddRange((a.Upgrades ?? new List<Appliance>()).Where((Appliance u) => u != null).Select((Appliance u) => u.ID));
+			source.Enchantments.AddRange((a.Enchantments ?? new List<Appliance>()).Where((Appliance u) => u != null).Select((Appliance u) => u.ID));
+			try
+			{
+				foreach (UnlockEffect effect in a.AppliesEffects ?? new List<UnlockEffect>())
+				{
+					if (effect is StartBonusEffect bonus && bonus.Appliance != null)
+					{
+						source.GrantsBlueprints.Add(bonus.Appliance.ID);
+					}
+				}
+				if (a.GetProperty<CGrantsExtraBlueprint>(out var grants) && grants.ID != 0)
+				{
+					source.GrantsBlueprints.Add(grants.ID);
+				}
 			}
+			catch (Exception ex)
+			{
+				Debug.LogWarning("[Dory's Appliance Picker] Blueprint grant scan failed for " + AssetName(a) + ": " + ex.Message);
+			}
+			// Garden plants stand in every run (CreateStartingItems), so their starting-blueprint bonus counts as granted.
+			if (a is Plant)
+			{
+				granted.AddRange(source.GrantsBlueprints);
+			}
+			sources.Add(source);
 		}
 		try
 		{
 			foreach (UnlockCard card in data.Get<UnlockCard>())
 			{
-				if (card?.Effects == null)
-				{
-					continue;
-				}
-				foreach (UnlockEffect effect in card.Effects)
+				foreach (UnlockEffect effect in card?.Effects ?? new List<UnlockEffect>())
 				{
 					if (effect is StartBonusEffect bonus && bonus.Appliance != null)
 					{
-						roots.Add(bonus.Appliance.ID);
+						granted.Add(bonus.Appliance.ID);
 					}
-					else if (effect is ShopEffect shop && shop.AddStaple != null)
-					{
-						roots.Add(shop.AddStaple.ID);
-					}
-				}
-			}
-		}
-		catch (Exception ex)
-		{
-			Debug.LogWarning("[Dory's Appliance Picker] Card scan failed: " + ex.Message);
-		}
-		try
-		{
-			foreach (Item item in data.Get<Item>())
-			{
-				if (item?.DedicatedProvider != null)
-				{
-					roots.Add(item.DedicatedProvider.ID);
 				}
 			}
 		}
 		catch (Exception ex2)
 		{
-			Debug.LogWarning("[Dory's Appliance Picker] Item scan failed: " + ex2.Message);
+			Debug.LogWarning("[Dory's Appliance Picker] Card scan failed: " + ex2.Message);
 		}
-		return CatalogRules.Closure(roots, delegate(int id)
-		{
-			if (!byId.TryGetValue(id, out var a))
-			{
-				return null;
-			}
-			IEnumerable<int> upgrades = (a.Upgrades ?? new List<Appliance>()).Where((Appliance u) => u != null).Select((Appliance u) => u.ID);
-			IEnumerable<int> enchantments = (a.Enchantments ?? new List<Appliance>()).Where((Appliance u) => u != null).Select((Appliance u) => u.ID);
-			return upgrades.Concat(enchantments).ToList();
-		});
+		// Fixed blueprint letters: ProvideStartingEnvelopes (Booking Desk), GiveChristmasConveyor (Belt, Buffet).
+		granted.Add(AssetReference.BookingDesk);
+		granted.Add(AssetReference.Belt);
+		granted.Add(AssetReference.Buffet);
+		return CatalogRules.BlueprintPool(sources, granted, CurrentSeason());
 	}
 
 	/// <summary>Reads everything the catalog rules need from an appliance.</summary>
-	public static ApplianceFacts FactsOf(Appliance a, HashSet<int> reachable)
+	public static ApplianceFacts FactsOf(Appliance a, ICollection<int> pool)
 	{
 		ApplianceFacts f = new ApplianceFacts
 		{
@@ -370,7 +390,7 @@ public static class ApplianceRegistry
 			IsNonInteractive = a.IsNonInteractive,
 			PreventSale = a.PreventSale,
 			IsPlant = a is Plant,
-			Reachable = reachable.Contains(a.ID),
+			InBlueprintPool = pool.Contains(a.ID),
 			ProcessCount = a.Processes?.Count ?? 0,
 			HasEffectType = a.EffectType != null,
 			AppliesEffectsCount = a.AppliesEffects?.Count ?? 0,
@@ -437,7 +457,7 @@ public static class ApplianceRegistry
 				LastError = "GameData not loaded";
 				return;
 			}
-			HashSet<int> reachable = BuildReachable(data);
+			Dictionary<int, string> pool = BuildBlueprintPool(data);
 			Dictionary<string, List<string>> hidden = new Dictionary<string, List<string>>();
 			List<PickerEntry> entries = new List<PickerEntry>();
 			List<Appliance> visible = new List<Appliance>();
@@ -447,7 +467,7 @@ public static class ApplianceRegistry
 				string reason;
 				try
 				{
-					facts = FactsOf(a, reachable);
+					facts = FactsOf(a, pool.Keys);
 					reason = CatalogRules.HiddenReason(facts);
 				}
 				catch (Exception ex)
@@ -485,6 +505,7 @@ public static class ApplianceRegistry
 				});
 			}
 			All = visible;
+			Pool = pool;
 			_builtFrom = data;
 			_builtObjectCount = data.Objects?.Count ?? 0;
 			Decors = decors;

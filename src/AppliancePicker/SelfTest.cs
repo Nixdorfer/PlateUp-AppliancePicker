@@ -312,10 +312,12 @@ public class SelfTest : MonoBehaviour
 		Check("research contains a blueprint cabinet", entries.Any((PickerEntry e) => e.CategoryKey == "Research" && e.Appliance != null && ApplianceRegistry.GetEnglishName(e.Appliance).IndexOf("Blueprint", StringComparison.OrdinalIgnoreCase) >= 0));
 		List<string> cosmetic;
 		ApplianceRegistry.Hidden.TryGetValue("cosmetic", out cosmetic);
-		Check("pure cosmetics hidden", cosmetic != null && cosmetic.Count > 0, (cosmetic == null) ? "none" : string.Join(", ", cosmetic.ToArray()));
-		HashSet<int> reachable = ApplianceRegistry.BuildReachable(GameData.Main);
-		List<string> visibleCosmetic = ApplianceRegistry.All.Where((Appliance a) => CatalogRules.IsPureCosmetic(ApplianceRegistry.FactsOf(a, reachable))).Select(ApplianceRegistry.AssetName).ToList();
+		// Out of season the event decorations are not in the blueprint pool at all, so "cosmetic" may then be empty.
+		Check("pure cosmetics hidden", (cosmetic != null && cosmetic.Count > 0) || ApplianceRegistry.CurrentSeason() == "Normal", (cosmetic == null) ? "none" : string.Join(", ", cosmetic.ToArray()));
+		Dictionary<int, string> pool = ApplianceRegistry.BuildBlueprintPool(GameData.Main);
+		List<string> visibleCosmetic = ApplianceRegistry.All.Where((Appliance a) => CatalogRules.IsPureCosmetic(ApplianceRegistry.FactsOf(a, pool.Keys))).Select(ApplianceRegistry.AssetName).ToList();
 		Check("no visible item is purely cosmetic", visibleCosmetic.Count == 0, string.Join(", ", visibleCosmetic.ToArray()));
+		BlueprintPoolChecks(pool);
 		int wallpapers = ApplianceRegistry.Decors.Count((Decor d) => d.Type == LayoutMaterialType.Wallpaper);
 		int floors = ApplianceRegistry.Decors.Count((Decor d) => d.Type == LayoutMaterialType.Floor);
 		Check("wallpapers and floors spawnable (Beautify)", wallpapers > 0 && floors > 0, "wallpapers=" + wallpapers + " floors=" + floors);
@@ -328,6 +330,54 @@ public class SelfTest : MonoBehaviour
 		{
 			Info("list " + group.Key + ": " + string.Join(", ", group.Select((PickerEntry e) => ApplianceRegistry.GetDisplayName(e) + ((e.Appliance != null) ? (" [" + ApplianceRegistry.AssetName(e.Appliance) + "]") : "")).ToArray()));
 		}
+	}
+
+	/// <summary>The picker shows exactly the appliances the game can offer as a blueprint (CatalogRules.BlueprintPool).</summary>
+	private void BlueprintPoolChecks(Dictionary<int, string> pool)
+	{
+		string season = ApplianceRegistry.CurrentSeason();
+		Info("blueprint pool: season=" + season + " size=" + pool.Count + " | " + string.Join(", ", (from p in pool group p by p.Value into g orderby g.Key select g.Key + "=" + g.Count()).ToArray()));
+		foreach (string how in new string[3] { "upgrade", "enchantment", "granted" })
+		{
+			Info("blueprint pool via " + how + ": " + string.Join(", ", (from p in pool where p.Value == how select ApplianceRegistry.AssetName(ApplianceRegistry.GetAnyByID(p.Key)) into n orderby n select n).ToArray()));
+		}
+		Check("pool matches the registry's", pool.Count == ApplianceRegistry.Pool.Count && pool.Keys.All(ApplianceRegistry.Pool.ContainsKey), pool.Count + " vs " + ApplianceRegistry.Pool.Count);
+		List<string> outside = ApplianceRegistry.All.Where((Appliance a) => !pool.ContainsKey(a.ID)).Select(ApplianceRegistry.AssetName).ToList();
+		Check("every visible appliance is in the blueprint pool", outside.Count == 0, string.Join(", ", outside.ToArray()));
+		Season current = Seasons.GetSeason();
+		List<string> shopMissing = GameData.Main.Get<Appliance>().Where((Appliance a) => a != null && (a.IsPurchasable || a.IsPurchasableAsUpgrade) && (a.RestrictedToSeason == Season.Normal || a.RestrictedToSeason == current) && !pool.ContainsKey(a.ID)).Select(ApplianceRegistry.AssetName).ToList();
+		Check("every shop option (CreateShopOptions rule) is in the pool", shopMissing.Count == 0, string.Join(", ", shopMissing.ToArray()));
+		List<string> upgradeMissing = (from a in GameData.Main.Get<Appliance>()
+			where a != null && pool.ContainsKey(a.ID)
+			from u in (a.Upgrades ?? new List<Appliance>()).Concat(a.Enchantments ?? new List<Appliance>())
+			where u != null && !pool.ContainsKey(u.ID)
+			select ApplianceRegistry.AssetName(u)).Distinct().ToList();
+		Check("upgrades and enchantments of pool items are in the pool", upgradeMissing.Count == 0, string.Join(", ", upgradeMissing.ToArray()));
+		List<string> notInPool;
+		ApplianceRegistry.Hidden.TryGetValue(CatalogRules.NotInBlueprintPool, out notInPool);
+		notInPool = notInPool ?? new List<string>();
+		Info("hidden, reason \"not in blueprint pool\" (" + notInPool.Count + "): " + string.Join(", ", notInPool.ToArray()));
+		List<string> wronglyHidden = notInPool.Where((string n) => GameData.Main.Get<Appliance>().Any((Appliance a) => a != null && pool.ContainsKey(a.ID) && ApplianceRegistry.AssetName(a) == n)).ToList();
+		Check("\"not in blueprint pool\" only hides items outside the pool", wronglyHidden.Count == 0, string.Join(", ", wronglyHidden.ToArray()));
+		foreach (string name in new string[9] { "Piano", "Rug", "Lantern", "Beer Tap", "Upgrade Kit", "Infinite Bin", "Oven - Weak", "Kneading Station X", "Source - Burger Patty" })
+		{
+			Appliance a = GameData.Main.Get<Appliance>().FirstOrDefault((Appliance x) => x != null && ApplianceRegistry.AssetName(x) == name);
+			if (a == null)
+			{
+				Info("blueprint pool: \"" + name + "\" not in this game data");
+				continue;
+			}
+			bool visible = ApplianceRegistry.GetEntry(a.ID) != null;
+			if (pool.TryGetValue(a.ID, out var how))
+			{
+				Info("blueprint pool: \"" + name + "\" is in the pool (" + how + "), " + (visible ? "visible" : "hidden for another reason"));
+				continue;
+			}
+			Check("\"" + name + "\" hidden (not in blueprint pool)", !visible, visible ? "visible" : "hidden");
+		}
+		List<string> parcelOnly = GameData.Main.Get<Item>().Where((Item i) => i?.DedicatedProvider != null && !pool.ContainsKey(i.DedicatedProvider.ID)).Select((Item i) => ApplianceRegistry.AssetName(i.DedicatedProvider)).Distinct().OrderBy((string n) => n).ToList();
+		Info("parcel-only ingredient providers (Item.DedicatedProvider, never a blueprint): " + string.Join(", ", parcelOnly.ToArray()));
+		Check("parcel-only providers not visible", parcelOnly.All((string n) => !ApplianceRegistry.All.Any((Appliance a) => ApplianceRegistry.AssetName(a) == n)), string.Join(", ", parcelOnly.ToArray()));
 	}
 
 	private void ExpectCategory(string assetName, string key)

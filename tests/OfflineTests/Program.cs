@@ -26,14 +26,47 @@ public static class Program
 		Console.WriteLine((ok ? "PASS " : "FAIL ") + name + (detail.Length > 0 ? " — " + detail : ""));
 	}
 
-	// The dump has no Enchantments / card effects; these are the items reached through them in-game.
-	private static readonly HashSet<string> ReachedOutsideTheDump = new HashSet<string>
+	// The dump has no Appliance.Enchantments; these are the enchanting-desk results the in-game run (2026-12-12,
+	// _test/AppliancePicker/result.txt) showed as reachable. Enchanting Desk and Ordering Terminal - Fast Food were
+	// hidden there even with the enchantment closure, so they are not in this list.
+	private static readonly HashSet<string> EnchantmentResults = new HashSet<string>
 	{
 		"Cauldron", "Magic Mirror", "Illusion Wall", "Levitation Station", "Instant Wand Stand", "Magic Broom Bucket", "Pickling Station",
 		"Pouch of Holding Stand", "Ghost Clipboard", "Ghost Knife", "Ghost Rolling Pin", "Ghost Scrubber", "Magic Spring", "Poison Apple Tree",
-		"Self-Cleaning Plate Stack", "Vanishing Circle", "Table - Sharing Cauldron", "Table - Permanent Consumables", "Enchanting Desk",
-		"Ordering Terminal - Fast Food", "Levitation Belt"
+		"Self-Cleaning Plate Stack", "Vanishing Circle", "Table - Sharing Cauldron", "Table - Permanent Consumables", "Levitation Belt"
 	};
+
+	/// <summary>Never offered as a blueprint: no shop flag, not an upgrade / enchantment / granted blueprint.</summary>
+	private static readonly string[] NeverBlueprints =
+	{
+		"Piano", "Rug", "Lantern", "Beer Tap", "Upgrade Kit", "Infinite Bin", "Oven - Weak", "Kneading Station X", "Enchanting Desk",
+		"Ordering Terminal - Fast Food", "Host Stand - Bookings", "Extra Life", "Beehive",
+		// Only ever delivered as a parcel (dish start via Item.DedicatedProvider), never as a blueprint.
+		"Source - Burger Patty", "Source - Chocolate"
+	};
+
+	private static List<PoolSource> PoolSources(List<JsonElement> appliances, Dictionary<string, int> idOf)
+	{
+		// Hang the enchantment results off the Hob (a shop item) so they enter the pool the way they do in-game.
+		int hob = idOf["Hob"];
+		return appliances.Select(delegate(JsonElement a)
+		{
+			int id = a.GetProperty("ID").GetInt32();
+			PoolSource p = new PoolSource
+			{
+				Id = id,
+				IsPurchasable = a.GetProperty("IsPurchasable").GetBoolean(),
+				IsPurchasableAsUpgrade = a.GetProperty("IsPurchasableAsUpgrade").GetBoolean(),
+				Season = a.GetProperty("Season").GetString()
+			};
+			p.Upgrades.AddRange(a.GetProperty("Upgrades").EnumerateArray().Select((JsonElement u) => u.GetString()).Where(idOf.ContainsKey).Select((string u) => idOf[u]));
+			if (id == hob)
+			{
+				p.Enchantments.AddRange(EnchantmentResults.Where(idOf.ContainsKey).Select((string n) => idOf[n]));
+			}
+			return p;
+		}).ToList();
+	}
 
 	public static int Main(string[] args)
 	{
@@ -53,10 +86,11 @@ public static class Program
 		{
 			idOf.TryAdd(a.GetProperty("asset").GetString(), a.GetProperty("ID").GetInt32());
 		}
-		IEnumerable<int> roots = appliances.Where((JsonElement a) => a.GetProperty("IsPurchasable").GetBoolean() || a.GetProperty("IsPurchasableAsUpgrade").GetBoolean() || a.GetProperty("IsAnUpgrade").GetBoolean() || ReachedOutsideTheDump.Contains(a.GetProperty("asset").GetString())).Select((JsonElement a) => a.GetProperty("ID").GetInt32());
-		Dictionary<int, JsonElement> byId = appliances.ToDictionary((JsonElement a) => a.GetProperty("ID").GetInt32());
-		HashSet<int> reachable = CatalogRules.Closure(roots, (int id) => byId[id].GetProperty("Upgrades").EnumerateArray().Select((JsonElement u) => u.GetString()).Where(idOf.ContainsKey).Select((string u) => idOf[u]));
-		List<(ApplianceFacts facts, string zh)> all = appliances.Select((JsonElement a) => (Facts(a, reachable), a.GetProperty("zh").GetProperty("Name").GetString())).ToList();
+		string season = args.FirstOrDefault((string a) => a.StartsWith("--season="))?.Substring(9) ?? "Normal";
+		List<PoolSource> sources = PoolSources(appliances, idOf);
+		Dictionary<int, string> pool = CatalogRules.BlueprintPool(sources, new int[1] { idOf["Booking Desk"] }, season);
+		Console.WriteLine("INFO season=" + season + " blueprint pool=" + pool.Count + ": " + string.Join(", ", pool.GroupBy((KeyValuePair<int, string> p) => p.Value).OrderBy((IGrouping<string, KeyValuePair<int, string>> g) => g.Key).Select((IGrouping<string, KeyValuePair<int, string>> g) => g.Key + "=" + g.Count())));
+		List<(ApplianceFacts facts, string zh)> all = appliances.Select((JsonElement a) => (Facts(a, pool.Keys), a.GetProperty("zh").GetProperty("Name").GetString())).ToList();
 		Dictionary<string, List<string>> hidden = new Dictionary<string, List<string>>();
 		Dictionary<string, List<string>> categories = new Dictionary<string, List<string>>();
 		foreach (var (facts, zh) in all)
@@ -84,16 +118,17 @@ public static class Program
 		}
 		foreach (KeyValuePair<string, List<string>> h in hidden.OrderBy((KeyValuePair<string, List<string>> h) => h.Key))
 		{
-			Console.WriteLine("INFO hidden " + h.Key + " = " + h.Value.Count + (list || h.Key == "cosmetic" ? ": " + string.Join(", ", h.Value) : ""));
+			Console.WriteLine("INFO hidden " + h.Key + " = " + h.Value.Count + (list || h.Key == "cosmetic" || h.Key == CatalogRules.NotInBlueprintPool ? ": " + string.Join(", ", h.Value) : ""));
 		}
-		// Numbers from the research simulation (appliances.md §5) on the same dump.
+		// Blueprint pool of the dump (season Normal). Matches the in-game run of 2026-12-12 minus the parcel-only
+		// Source - Burger Patty (Ingredients) and Source - Chocolate (Kitchen).
 		Dictionary<string, int> expected = new Dictionary<string, int>
 		{
 			["Ingredients"] = 55,
 			["Kitchen"] = 69,
 			["Automation"] = 20,
-			["Dining"] = 29,
-			["Research"] = 7,
+			["Dining"] = 28,
+			["Research"] = 6,
 			["Series:Exclusive"] = 7,
 			["Series:Affordable"] = 7,
 			["Series:Charming"] = 6,
@@ -139,9 +174,36 @@ public static class Program
 		Expect(all, "Mixer", "Kitchen");
 		Expect(all, "Combiner", "Automation");
 		Expect(all, "Teleporter", "Automation");
+		List<string> hiddenNotInPool = hidden.TryGetValue(CatalogRules.NotInBlueprintPool, out var np) ? np : new List<string>();
+		Check("every visible appliance is in the blueprint pool", all.Where((x) => CatalogRules.IsVisible(x.facts)).All((x) => pool.ContainsKey(x.facts.Id)));
+		List<string> shopHidden = appliances.Where((JsonElement a) => CatalogRules.InShopOptions(sources.First((PoolSource p) => p.Id == a.GetProperty("ID").GetInt32()), season) && hiddenNotInPool.Contains(a.GetProperty("asset").GetString())).Select((JsonElement a) => a.GetProperty("asset").GetString()).ToList();
+		Check("no shop option is hidden as not-in-pool", shopHidden.Count == 0, string.Join(", ", shopHidden));
+		List<string> upgradeHidden = appliances.Where((JsonElement a) => pool.ContainsKey(a.GetProperty("ID").GetInt32())).SelectMany((JsonElement a) => a.GetProperty("Upgrades").EnumerateArray().Select((JsonElement u) => u.GetString())).Where(hiddenNotInPool.Contains).ToList();
+		Check("upgrades of pool items are in the pool", upgradeHidden.Count == 0, string.Join(", ", upgradeHidden));
+		foreach (string name in NeverBlueprints)
+		{
+			ApplianceFacts f = all.Select((x) => x.facts).FirstOrDefault((ApplianceFacts x) => x.AssetName == name);
+			Check(name + " hidden: not in blueprint pool", f != null && CatalogRules.HiddenReason(f) == CatalogRules.NotInBlueprintPool, f == null ? "missing" : (CatalogRules.HiddenReason(f) ?? "visible"));
+		}
+		Check("magic items via enchantments visible", all.Count((x) => EnchantmentResults.Contains(x.facts.AssetName) && CatalogRules.IsVisible(x.facts)) == EnchantmentResults.Count);
+		// IsPurchasableAsUpgrade: offered by the shop only on an "upgraded shop" roll, and by the research desk.
+		Check("upgrade-only desks visible (Copying / Discount / Blueprint Desk)", all.Count((x) => (x.facts.AssetName == "Blueprint Copy Desk" || x.facts.AssetName == "Blueprint Discount Desk" || x.facts.AssetName == "Blueprint Ordering Desk") && pool.ContainsKey(x.facts.Id) && CatalogRules.IsVisible(x.facts)) == 3);
+		List<string> viaUpgrade = all.Where((x) => pool.TryGetValue(x.facts.Id, out var how) && how == "upgrade").Select((x) => x.facts.AssetName).ToList();
+		Console.WriteLine("INFO pool via upgrade only: " + string.Join(", ", viaUpgrade));
+		foreach (string other in new[] { "Halloween", "Christmas" })
+		{
+			Dictionary<int, string> seasonal = CatalogRules.BlueprintPool(sources, new int[0], other);
+			Dictionary<int, string> normalPool = CatalogRules.BlueprintPool(sources, new int[0], "Normal");
+			List<string> added = appliances.Where((JsonElement a) => seasonal.ContainsKey(a.GetProperty("ID").GetInt32()) && !normalPool.ContainsKey(a.GetProperty("ID").GetInt32())).Select((JsonElement a) => a.GetProperty("asset").GetString()).ToList();
+			Check("season " + other + " adds only its own items", added.Count > 0 && appliances.Where((JsonElement a) => added.Contains(a.GetProperty("asset").GetString())).All((JsonElement a) => a.GetProperty("Season").GetString() == other), string.Join(", ", added));
+		}
 		Check("all visible have an English name", all.Where((x) => CatalogRules.IsVisible(x.facts)).All((x) => x.facts.EnglishName.Trim().Length > 0));
-		List<string> cosmetic = hidden.TryGetValue("cosmetic", out var cl) ? cl : new List<string>();
-		Check("seasonal cosmetics hidden", cosmetic.Count >= 10 && cosmetic.Any((string n) => n.Contains("Christmas") || n.Contains("Pumpkin") || n.Contains("Bunting")), cosmetic.Count.ToString());
+		List<string> seasonalShown = appliances.Where((JsonElement a) => a.GetProperty("Season").GetString() != "Normal" || a.GetProperty("ShoppingTags").GetString().Contains("SpecialEvent")).Select((JsonElement a) => a.GetProperty("asset").GetString()).Where((string n) => all.Any((x) => x.facts.AssetName == n && CatalogRules.IsVisible(x.facts))).ToList();
+		Check("seasonal / event decorations hidden", seasonalShown.Count == 0, string.Join(", ", seasonalShown));
+		// In season they are in the pool, and still hidden as purely cosmetic.
+		Dictionary<int, string> christmas = CatalogRules.BlueprintPool(sources, new int[0], "Christmas");
+		List<string> christmasCosmetic = appliances.Where((JsonElement a) => a.GetProperty("Season").GetString() == "Christmas").Select((JsonElement a) => CatalogRules.HiddenReason(Facts(a, christmas.Keys)) ?? "visible").Distinct().ToList();
+		Check("Christmas items in December: in pool, hidden as cosmetic", christmasCosmetic.SequenceEqual(new[] { "cosmetic" }), string.Join(",", christmasCosmetic));
 		Check("no visible decoration without effect", all.Where((x) => CatalogRules.IsVisible(x.facts)).All((x) => !CatalogRules.IsPureCosmetic(x.facts)));
 		List<JsonElement> decors = doc.RootElement.GetProperty("decors").EnumerateArray().ToList();
 		List<JsonElement> shown = decors.Where((JsonElement d) => CatalogRules.IsDecorVisible(d.GetProperty("IsAvailable").GetBoolean(), true, true)).ToList();
@@ -160,7 +222,7 @@ public static class Program
 		Check(asset + " -> " + key, actual == key, actual);
 	}
 
-	private static ApplianceFacts Facts(JsonElement a, HashSet<int> reachable)
+	private static ApplianceFacts Facts(JsonElement a, ICollection<int> pool)
 	{
 		int id = a.GetProperty("ID").GetInt32();
 		string en = a.GetProperty("en").GetProperty("Name").GetString() ?? "";
@@ -174,7 +236,7 @@ public static class Program
 			IsNonInteractive = a.GetProperty("IsNonInteractive").GetBoolean(),
 			PreventSale = a.GetProperty("PreventSale").GetBoolean(),
 			IsPlant = a.GetProperty("asset").GetString().StartsWith("Plant -"),
-			Reachable = reachable.Contains(id),
+			InBlueprintPool = pool.Contains(id),
 			ProcessCount = a.GetProperty("Processes").GetArrayLength(),
 			HasEffectType = a.GetProperty("EffectType").ValueKind == JsonValueKind.String,
 			ThemeRequired = a.GetProperty("ThemeRequired").GetString(),
@@ -202,6 +264,23 @@ public static class Program
 			}
 		}
 		return f;
+	}
+
+	private static void PoolTests()
+	{
+		PoolSource Src(int id, bool shop = false, bool asUpgrade = false, string season = "Normal") => new PoolSource { Id = id, IsPurchasable = shop, IsPurchasableAsUpgrade = asUpgrade, Season = season };
+		PoolSource a = Src(1, shop: true);
+		a.Upgrades.Add(2);
+		a.Enchantments.Add(3);
+		PoolSource c = Src(3);
+		c.GrantsBlueprints.Add(4);
+		PoolSource e = Src(5);
+		e.Upgrades.Add(9);
+		List<PoolSource> data = new List<PoolSource> { a, Src(2), c, Src(4), e, Src(6, shop: true, season: "Halloween"), Src(7, asUpgrade: true), Src(8), Src(9) };
+		Dictionary<int, string> normal = CatalogRules.BlueprintPool(data, new int[2] { 8, 12345 }, "Normal");
+		string got = string.Join(",", normal.OrderBy((KeyValuePair<int, string> p) => p.Key).Select((KeyValuePair<int, string> p) => p.Key + ":" + p.Value));
+		Check("pool: shop, upgrade, enchantment, grants; not orphan upgrades", got == "1:shop,2:upgrade,3:enchantment,4:granted,7:shop,8:granted", got);
+		Check("pool: seasonal item only in its season", !normal.ContainsKey(6) && CatalogRules.BlueprintPool(data, null, "Halloween").ContainsKey(6));
 	}
 
 	private static void PureTests()
@@ -252,6 +331,7 @@ public static class Program
 		Check("disambiguate: asset qualifier, plain when equal", dl[4] == "Neon Sign" && dl[5] == "Neon Sign (Neon Sign - Coffee)", dl[4] + " | " + dl[5]);
 		Check("disambiguate: ID as last resort", dl[6] == "Rug (#6)" && dl[7] == "Rug (#7)", dl[6] + " | " + dl[7]);
 		string tmp = RichText.Compose(rows, textMeshPro: true, chinese: false);
+		PoolTests();
 
 		Check("compose (TMP keeps sprites)", tmp.Contains("<sprite name=\"cook\">"));
 	}
