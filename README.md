@@ -7,7 +7,7 @@ An improved version of **Dory's Appliance Picker** for PlateUp!: a cleaner F6 sp
 | | |
 |---|---|
 | Original mod / 原作 | Dory's Appliance Picker |
-| Original author / 原作者 | Abu Dory |
+| Original author / 原作者 | Abu Dory ([Steam](https://steamcommunity.com/profiles/76561198384097197)) |
 | Workshop | https://steamcommunity.com/sharedfiles/filedetails/?id=3790911780 |
 | Dependencies / 依赖 | Harmony, KitchenLib, PreferenceSystem (same as the original / 与原作相同) |
 
