@@ -4,6 +4,7 @@ using System.Linq;
 using AppliancePicker.Logic;
 using AppliancePicker.Net;
 using Controllers;
+using HarmonyLib;
 using Kitchen;
 using KitchenMods;
 using Unity.Collections;
@@ -35,12 +36,39 @@ public static class FreeBuyNet
 
 	private static bool _wasKitchen;
 
+	/// <summary>
+	/// Full world loads / saves of this game process (<see cref="FullWorldPersistencePatch" />). "Restart day", leaving
+	/// practice mode and every other LoadFullAutosave clear and reload the scene inside the same world, without a host
+	/// frame outside the kitchen (seen in game), so a load is counted where it happens.
+	/// </summary>
+	internal static int WorldLoads;
+
+	internal static int WorldSaves;
+
+	private static int _loadsSeen;
+
+	private static int _savesSeen;
+
+	/// <summary>Practice mode (SPracticeMode) was seen since the restaurant was last entered: the next reload in place is leaving it.</summary>
+	private static bool _practiceSinceEntry;
+
+	/// <summary>Self-test: the last restaurant entry was leaving practice mode.</summary>
+	internal static bool LastEntryLeftPractice { get; private set; }
+
 	/// <summary>Self-test: times a restaurant was entered / loaded, nights it made shoppable again, the night save state at the last finish.</summary>
 	internal static int RestaurantEntries { get; private set; }
 
 	internal static int ForgottenNights { get; private set; }
 
 	internal static bool LastFinishAfterNightSave { get; private set; }
+
+	/// <summary>Decides once per restaurant entry whether a loaded night opens the shop by itself.</summary>
+	private static readonly LoadedNightOpener Opener = new LoadedNightOpener();
+
+	/// <summary>Self-test: sessions opened by themselves for a loaded night, and why the last session started.</summary>
+	internal static int LoadedNightOpens { get; private set; }
+
+	internal static string LastStartReason { get; private set; } = "";
 
 	private static int _sessionCounter = 1 + new System.Random().Next(1, 100000) * 100;
 
@@ -218,7 +246,10 @@ public static class FreeBuyNet
 		return HostRestaurant + ":" + day;
 	}
 
-	/// <summary>Host: no session tonight, but one may be opened (a run loaded at night in free-purchase mode).</summary>
+	/// <summary>
+	/// Host: no session tonight, but one may be opened from the sidebar (the host switched to free purchase during
+	/// the night; a loaded night opens its session by itself).
+	/// </summary>
 	private static bool CanStartHost()
 	{
 		return Session == null && HostNight && HostFresh && HostDay >= 1 && FreeBuyShop.Mode == NightShopMode.FreePurchase && !Completed.Contains(RestaurantDayKey(HostDay));
@@ -238,6 +269,7 @@ public static class FreeBuyNet
 	{
 		Session = new FreeBuySession(++_sessionCounter, day);
 		_catalogFrame = -1000;
+		LastStartReason = why;
 		Debug.Log("[Dory's Appliance Picker] Night shop session " + Session.Id + " for night " + day + " (" + why + ")");
 	}
 
@@ -289,11 +321,30 @@ public static class FreeBuyNet
 	private static int _catalogFrame = -1000;
 
 	/// <summary>Host, every frame (FreeBuyHostSystem).</summary>
-	internal static void HostUpdate(World world, bool kitchen, bool night, bool day, bool blocked, int dayNumber, string restaurant, IEnumerable<int> machines, bool nightSaved)
+	internal static void HostUpdate(World world, bool kitchen, bool night, bool day, bool blocked, bool dayKnown, int dayNumber, string restaurant, IEnumerable<int> machines, bool nightSaved, bool practice)
 	{
-		if (kitchen && (!_wasKitchen || _kitchenWorld != world))
+		if (kitchen && _wasKitchen && _kitchenWorld == world && _savesSeen != WorldSaves)
 		{
-			RestaurantEntered("entered");
+			// A full save in the restaurant (the practice popup, a day start, quit to the HQ, ...): the letters of every
+			// night finished so far are in it. Only leaving practice mode keeps such nights done (CompletedNights).
+			int saved = Completed.MarkSaved();
+			if (saved > 0)
+			{
+				Debug.Log("[Dory's Appliance Picker] Night shop: full save, " + saved + " finished night(s) now have their letters in the save");
+			}
+		}
+		_savesSeen = WorldSaves;
+		if (kitchen && (!_wasKitchen || _kitchenWorld != world || _loadsSeen != WorldLoads))
+		{
+			bool inPlace = _wasKitchen && _kitchenWorld == world;
+			// Leaving practice mode is a LoadFullAutosave in place after frames with SPracticeMode (the loaded save has none).
+			bool leftPractice = inPlace && _practiceSinceEntry;
+			RestaurantEntered(leftPractice ? "reloaded in place (left practice mode)" : (inPlace ? "reloaded in place" : "entered"), leftPractice);
+		}
+		_loadsSeen = WorldLoads;
+		if (kitchen && practice)
+		{
+			_practiceSinceEntry = true;
 		}
 		_wasKitchen = kitchen;
 		if (kitchen)
@@ -308,6 +359,7 @@ public static class FreeBuyNet
 		if (!kitchen)
 		{
 			FreeBuyShop.PendingDay = -1;
+			Opener.Cancel();
 			if (Session != null)
 			{
 				EndSession("left the restaurant");
@@ -323,6 +375,13 @@ public static class FreeBuyNet
 				Session.Discard();
 			}
 			Start(pending, "the night's roll was skipped");
+			MarkDirty();
+		}
+		// A loaded night (no vanilla roll): the shop opens by itself, as on any other night.
+		if (Opener.Pending && Opener.Step(night, day, dayKnown, dayNumber, FreeBuyShop.Mode == NightShopMode.FreePurchase, Session != null, Completed.Contains(RestaurantDayKey(dayNumber))))
+		{
+			Start(dayNumber, "loaded at night");
+			LoadedNightOpens++;
 			MarkDirty();
 		}
 		if (Session == null)
@@ -367,7 +426,7 @@ public static class FreeBuyNet
 				Debug.LogError("[Dory's Appliance Picker] Night shop letters failed: " + ex);
 			}
 			Session.Finish(spawned);
-			// After the night's save these letters are in no save file: a reload of this night may shop again.
+			// After the night's save these letters are in no save file until the next full save (MarkSaved).
 			LastFinishAfterNightSave = nightSaved;
 			Completed.Add(RestaurantDayKey(Session.Day), !nightSaved);
 			Finished++;
@@ -381,12 +440,16 @@ public static class FreeBuyNet
 	}
 
 	/// <summary>
-	/// Host: a restaurant was entered (new run, or a save loaded). Nights finished after their night save have no
-	/// letters in the loaded game, so their shop can be opened again from the sidebar.
+	/// Host: a restaurant was entered (new run, a save loaded, the day restarted, practice mode left). Every finished
+	/// night counts as not shopped again, except after leaving practice mode (<see cref="CompletedNights.ForgetOnLoad" />);
+	/// a loaded night opens its shop by itself (<see cref="LoadedNightOpener" />, decided in the next frames).
 	/// </summary>
-	private static void RestaurantEntered(string why)
+	private static void RestaurantEntered(string why, bool leftPractice)
 	{
+		_practiceSinceEntry = false;
+		LastEntryLeftPractice = leftPractice;
 		RestaurantEntries++;
+		Debug.Log("[Dory's Appliance Picker] Night shop: restaurant " + why);
 		if (Session != null)
 		{
 			// A session of the restaurant as it was before: its letters (if any) are not in this world.
@@ -397,11 +460,12 @@ public static class FreeBuyNet
 			Session = null;
 			_hostSnapshotKey = null;
 		}
-		int forgotten = Completed.ForgetUnsaved();
+		Opener.Entered();
+		int forgotten = Completed.ForgetOnLoad(leftPractice);
 		ForgottenNights += forgotten;
 		if (forgotten > 0)
 		{
-			Debug.Log("[Dory's Appliance Picker] Night shop: restaurant " + why + ", " + forgotten + " finished night(s) without saved letters can be shopped again");
+			Debug.Log("[Dory's Appliance Picker] Night shop: restaurant " + why + ", " + forgotten + " finished night(s) count as not shopped");
 		}
 	}
 
@@ -428,13 +492,7 @@ public static class FreeBuyNet
 		Session = null;
 		Completed.Clear();
 		FreeBuyShop.PendingDay = -1;
-		MarkDirty();
-	}
-
-	/// <summary>Self-test: what entering the restaurant again (a reload) does to the finished nights.</summary>
-	internal static void TestRestaurantEntered()
-	{
-		RestaurantEntered("reloaded (self-test)");
+		Opener.Cancel();
 		MarkDirty();
 	}
 
@@ -474,6 +532,8 @@ public class FreeBuyHostSystem : GenericSystemBase, IModSystem
 
 	private EntityQuery _nightSaved;
 
+	private EntityQuery _practice;
+
 	/// <summary>FullSaveAtNight's private SHasSaved marker was found (self-test).</summary>
 	internal static bool NightSaveMarkerKnown { get; private set; }
 
@@ -498,6 +558,7 @@ public class FreeBuyHostSystem : GenericSystemBase, IModSystem
 		_kitchen = GetEntityQuery(typeof(SKitchenMarker));
 		_night = GetEntityQuery(typeof(SIsNightTime));
 		_day = GetEntityQuery(typeof(SIsDayTime));
+		_practice = GetEntityQuery(typeof(SPracticeMode));
 		_players = GetEntityQuery(typeof(CPlayer));
 		// The same blockers HandleNewShop waits for before it delivers the night's letters.
 		_blockers = GetEntityQuery(new QueryHelper().Any(typeof(CProgressionOption), typeof(CProgressionRequest), typeof(CPopup), typeof(FindBonusUnlocks.SIsShowing)));
@@ -533,7 +594,8 @@ public class FreeBuyHostSystem : GenericSystemBase, IModSystem
 				}
 			}
 			string restaurant = TryGetSingleton<SFixedSeed>(out var seed) ? seed.Seed.StrValue : "";
-			int day = TryGetSingleton<SDay>(out var sday) ? sday.Day : 0;
+			bool dayKnown = TryGetSingleton<SDay>(out var sday);
+			int day = dayKnown ? sday.Day : 0;
 			bool blocked = !_blockers.IsEmpty;
 			if (blocked != _wasBlocked)
 			{
@@ -546,11 +608,36 @@ public class FreeBuyHostSystem : GenericSystemBase, IModSystem
 			}
 			// Unknown marker: assume the night was not saved yet (the night stays done after a reload, the old behaviour).
 			NightSaved = NightSaveMarkerKnown && !_nightSaved.IsEmptyIgnoreFilter;
-			FreeBuyNet.HostUpdate(base.World, !_kitchen.IsEmptyIgnoreFilter, !_night.IsEmptyIgnoreFilter, !_day.IsEmptyIgnoreFilter, blocked, day, restaurant, _machines, NightSaved);
+			FreeBuyNet.HostUpdate(base.World, !_kitchen.IsEmptyIgnoreFilter, !_night.IsEmptyIgnoreFilter, !_day.IsEmptyIgnoreFilter, blocked, dayKnown, day, restaurant, _machines, NightSaved, !_practice.IsEmptyIgnoreFilter);
 		}
 		catch (Exception ex)
 		{
 			Debug.LogError("[Dory's Appliance Picker] Night shop: " + ex);
+		}
+	}
+}
+
+/// <summary>Counts full world loads / saves for <see cref="FreeBuyNet" /> (reloads in place, saves that hold a night's letters).</summary>
+[HarmonyPatch]
+internal static class FullWorldPersistencePatch
+{
+	[HarmonyPostfix]
+	[HarmonyPatch(typeof(FullWorldSaveSystem), nameof(FullWorldSaveSystem.Load))]
+	private static void AfterLoad(bool __result)
+	{
+		if (__result)
+		{
+			FreeBuyNet.WorldLoads++;
+		}
+	}
+
+	[HarmonyPostfix]
+	[HarmonyPatch(typeof(FullWorldSaveSystem), nameof(FullWorldSaveSystem.Save))]
+	private static void AfterSave(bool __result)
+	{
+		if (__result)
+		{
+			FreeBuyNet.WorldSaves++;
 		}
 	}
 }
