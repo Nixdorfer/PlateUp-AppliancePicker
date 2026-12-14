@@ -615,12 +615,15 @@ public partial class SelfTest
 		Bounds play = placer.PlayerBounds;
 		HashSet<(int x, int z)> noDrop = placer.NoDropTiles();
 		(int x, int z) outsideKey = TileOf(placer.FrontDoor - new Vector3(0f, 0f, 1f));
+		(int x, int z) doorKey = TileOf(placer.FrontDoor);
 		// Candidates: a free tile to put it on and a free tile to stand on next to it; standing where the pick-up
 		// stood first (known to be reachable), then the tiles nearest to the door.
 		List<((int x, int z) drop, (int x, int z) from)> candidates = new List<((int x, int z) drop, (int x, int z) from)>();
 		foreach ((int x, int z) d in AreaTiles(play, outsideKey.z).OrderBy(((int x, int z) t) => Mathf.Abs(t.x - outsideKey.x) + Mathf.Abs(t.z - outsideKey.z)))
 		{
-			if (d == stack || d == stand || noDrop.Contains(d) || !Standable(em, tm, play, d))
+			// Never into the door lane: the game keeps it for itself (its fallback tile two rows out held a hidden
+			// "Plate Stack - Starting" in a full run, and putting the blueprint there swapped that into the chef's hands).
+			if (d == stack || d == stand || noDrop.Contains(d) || PlacementPlanner.InDoorLane(d, doorKey) || !Standable(em, tm, play, d))
 			{
 				continue;
 			}
@@ -635,7 +638,7 @@ public partial class SelfTest
 		(int x, int z) here = em.Exists(player) ? TileOf(em.GetComponentData<CPosition>(player).Position) : stand;
 		foreach ((int x, int z) d in Neighbours(here))
 		{
-			if (d != stack && d != stand && !noDrop.Contains(d) && Standable(em, tm, play, d) && !candidates.Contains((d, here)))
+			if (d != stack && d != stand && !noDrop.Contains(d) && !PlacementPlanner.InDoorLane(d, doorKey) && Standable(em, tm, play, d) && !candidates.Contains((d, here)))
 			{
 				candidates.Add((d, here));
 			}
@@ -664,12 +667,13 @@ public partial class SelfTest
 			}
 			// Grab key plus the direction key: the game aims an interaction along the movement input (the chef may
 			// still face the stack, and grabbing there would swap the held blueprint with the top of the stack).
+			string before = OccupantsOf(em, tm, c.drop);
 			yield return PressWatched(em, player, new string[2] { "P", KeyToward(c.from, c.drop) }, new Vector3(c.drop.x, 0f, c.drop.z));
 			InRestaurant(out em);
 			Entity still = Held(em, player);
 			string at = (em.Exists(held) && em.HasComponent<CPosition>(held)) ? em.GetComponentData<CPosition>(held).Position.ToString() : "gone";
 			down = still == Entity.Null && em.Exists(held) && !em.HasComponent<CHeldBy>(held) && em.HasComponent<CPosition>(held) && TileOf(em.GetComponentData<CPosition>(held).Position) == c.drop;
-			detail = "from " + c.from + " onto " + c.drop + ": holding " + still + ", item at " + at + "; " + DescribeAttempts();
+			detail = "from " + c.from + " onto " + c.drop + ": holding " + ((still == Entity.Null) ? "nothing" : (still + " " + Describe(em, still))) + ", item at " + at + "; on the tile before: " + before + "; " + DescribeAttempts();
 			break;
 		}
 		if (detail.Length == 0)
@@ -678,6 +682,33 @@ public partial class SelfTest
 		}
 		Check(checkName, down, detail);
 		_stackPutDown = down;
+	}
+
+	/// <summary>Self-test diagnostics: the game's occupant of every layer of a tile.</summary>
+	private static string OccupantsOf(EntityManager em, TileManager tm, (int x, int z) t)
+	{
+		List<string> list = new List<string>();
+		foreach (KitchenData.OccupancyLayer layer in new KitchenData.OccupancyLayer[4] { KitchenData.OccupancyLayer.Default, KitchenData.OccupancyLayer.Wall, KitchenData.OccupancyLayer.Floor, KitchenData.OccupancyLayer.Ceiling })
+		{
+			Entity occupant = tm.GetOccupant(new Vector3(t.x, 0f, t.z), layer);
+			if (occupant != default(Entity))
+			{
+				list.Add(layer + " " + OccupantName(em, occupant) + " #" + occupant.Index);
+			}
+		}
+		return (list.Count == 0) ? "none" : string.Join(", ", list.ToArray());
+	}
+
+	/// <summary>Self-test diagnostics: name, position and component types of an entity.</summary>
+	private static string Describe(EntityManager em, Entity e)
+	{
+		if (!em.Exists(e))
+		{
+			return "(gone)";
+		}
+		using NativeArray<ComponentType> types = em.GetComponentTypes(e, Allocator.Temp);
+		string at = em.HasComponent<CPosition>(e) ? (" at " + em.GetComponentData<CPosition>(e).Position) : "";
+		return OccupantName(em, e) + at + " [" + string.Join(", ", types.Select((ComponentType t) => t.GetManagedType()?.Name ?? t.ToString()).ToArray()) + "]";
 	}
 
 	private static void ClearHands(EntityManager em, Entity player)
@@ -865,8 +896,16 @@ public partial class SelfTest
 		Vector3 p = new Vector3(t.x, 0f, t.z);
 		CLayoutRoomTile tile = tm.GetTile(p);
 		// The game's place-over markers (CAllowPlacingOver) do not count: players walk and put things down over them.
-		Entity occupant = tm.GetOccupant(p);
-		return !Kitchen.Layouts.LayoutHelpers.IsInside(tile.Type) && !tile.HasFeature && (occupant == default(Entity) || em.HasComponent<CAllowPlacingOver>(occupant)) && AllItemsOn(em, t).All((Entity e) => em.HasComponent<CAllowPlacingOver>(e));
+		// Every occupancy layer: putting something down where the game has an occupant swaps it into the chef's hands.
+		foreach (KitchenData.OccupancyLayer layer in new KitchenData.OccupancyLayer[4] { KitchenData.OccupancyLayer.Default, KitchenData.OccupancyLayer.Wall, KitchenData.OccupancyLayer.Floor, KitchenData.OccupancyLayer.Ceiling })
+		{
+			Entity occupant = tm.GetOccupant(p, layer);
+			if (occupant != default(Entity) && !em.HasComponent<CAllowPlacingOver>(occupant))
+			{
+				return false;
+			}
+		}
+		return !Kitchen.Layouts.LayoutHelpers.IsInside(tile.Type) && !tile.HasFeature && AllItemsOn(em, t).All((Entity e) => em.HasComponent<CAllowPlacingOver>(e));
 	}
 
 	/// <summary>
