@@ -152,6 +152,8 @@ public static class FreeBuyTests
 		Check("nights: a night finished before its save stays done (the save holds the letters)", nights.Contains("seed:4") && nights.ForgetUnsaved() == 0 && nights.Count == 1);
 		nights.Add("seed:3", lettersInSave: false);
 		Check("nights: the reloaded night shopped again is done again", nights.Contains("seed:3"));
+		Check("nights: a full save (practice mode, quit to the HQ) holds the letters of every finished night", nights.MarkSaved() == 1 && nights.MarkSaved() == 0);
+		Check("nights: after that save a reload keeps them done", nights.ForgetUnsaved() == 0 && nights.Contains("seed:3") && nights.Contains("seed:4"));
 		nights.Clear();
 		Check("nights: clear", nights.Count == 0);
 	}

@@ -710,6 +710,7 @@ public partial class SelfTest
 		int opensBefore = FreeBuyNet.LoadedNightOpens;
 		int forgottenBefore = FreeBuyNet.ForgottenNights;
 		int sessionBefore = FreeBuyNet.Session?.Id ?? 0;
+		int loadsBefore = FreeBuyNet.WorldLoads;
 		Step("night shop reload: restart the night (CRestartDayEvent)", delegate
 		{
 			em.CreateEntity(typeof(CRestartDayEvent));
@@ -719,7 +720,8 @@ public partial class SelfTest
 		bool left = false;
 		while (Time.realtimeSinceStartup < until)
 		{
-			if (!InRestaurant(out em) || Count<SKitchenMarker>(em) == 0)
+			// LoadFullAutosave clears and reloads the scene in the same world (FullWorldSaveSystem.Load).
+			if (!InRestaurant(out em) || Count<SKitchenMarker>(em) == 0 || FreeBuyNet.WorldLoads > loadsBefore)
 			{
 				left = true;
 			}
@@ -730,8 +732,8 @@ public partial class SelfTest
 			yield return null;
 		}
 		bool inside = InRestaurant(out em) && Count<SKitchenMarker>(em) > 0;
-		Info("night shop reload: " + (Time.realtimeSinceStartup - started).ToString("0.0") + " s, left the kitchen in between " + left + ", entries " + entriesBefore + " -> " + FreeBuyNet.RestaurantEntries + ", restarted-day marker " + (inside && Count<SIsRestartedDay>(em) > 0) + ", last start: " + FreeBuyNet.LastStartReason);
-		Check("night shop reload: the night was reloaded (real RestartDay -> LoadFullAutosave, same night)", inside && left && FreeBuyNet.RestaurantEntries > entriesBefore && Count<SIsNightTime>(em) > 0 && FreeBuyShop.DayOf(em) == day, "in kitchen " + inside + ", left " + left + ", day " + (inside ? FreeBuyShop.DayOf(em).ToString() : "?") + " (was " + day + ")");
+		Info("night shop reload: " + (Time.realtimeSinceStartup - started).ToString("0.0") + " s, scene cleared / left in between " + left + ", entries " + entriesBefore + " -> " + FreeBuyNet.RestaurantEntries + ", restarted-day marker " + (inside && Count<SIsRestartedDay>(em) > 0) + ", full loads " + loadsBefore + " -> " + FreeBuyNet.WorldLoads + ", last start: " + FreeBuyNet.LastStartReason);
+		Check("night shop reload: the night was reloaded (real RestartDay -> LoadFullAutosave, same night)", inside && left && FreeBuyNet.RestaurantEntries > entriesBefore && Count<SIsNightTime>(em) > 0 && FreeBuyShop.DayOf(em) == day, "in kitchen " + inside + ", cleared " + left + ", day " + (inside ? FreeBuyShop.DayOf(em).ToString() : "?") + " (was " + day + ")");
 		if (!inside)
 		{
 			yield break;
@@ -807,6 +809,57 @@ public partial class SelfTest
 		Check("night shop reload: Skip on the empty cart closes the shop (session done, window closed)", session.Done && !session.Open && !FreeBuyWindow.IsOpen && FreeBuyNet.Finished == finishedBefore + 1, "done " + session.Done + ", window " + FreeBuyWindow.IsOpen + ", finished " + finishedBefore + " -> " + FreeBuyNet.Finished);
 		Check("night shop reload: Skip spawns nothing", session.Spawned == 0 && FreeBuyShop.LastEntities.Count == 0 && lettersAfter == lettersBefore, "spawned " + session.Spawned + ", letters " + lettersBefore + " -> " + lettersAfter);
 		Check("night shop reload: the skipped night is done (no reopen)", FreeBuyNet.State != null && !FreeBuyNet.State.CanStart && !FreeBuyWindow.CanReopen);
+		yield return SavedNightReload(day);
+	}
+
+	/// <summary>
+	/// A full save after the night was shopped (what entering practice mode or quitting to the HQ does) holds its letters:
+	/// reloading the night again (leaving practice mode is the same LoadFullAutosave) must not open the shop a second time.
+	/// </summary>
+	private IEnumerator SavedNightReload(int day)
+	{
+		if (!InRestaurant(out var em))
+		{
+			yield break;
+		}
+		int savesBefore = FreeBuyNet.WorldSaves;
+		Step("night shop saved reload: full save (CRequestSave AutoFull, as entering practice mode)", delegate
+		{
+			Entity request = em.CreateEntity(typeof(CRequestSave));
+			em.SetComponentData(request, new CRequestSave
+			{
+				SaveType = SaveType.AutoFull
+			});
+		});
+		float until = Time.realtimeSinceStartup + 10f;
+		while (FreeBuyNet.WorldSaves == savesBefore && Time.realtimeSinceStartup < until)
+		{
+			yield return null;
+		}
+		yield return null;
+		yield return null;
+		Check("night shop saved reload: the full save was seen", FreeBuyNet.WorldSaves > savesBefore, "saves " + savesBefore + " -> " + FreeBuyNet.WorldSaves);
+		int loadsBefore = FreeBuyNet.WorldLoads;
+		int entriesBefore = FreeBuyNet.RestaurantEntries;
+		int opensBefore = FreeBuyNet.LoadedNightOpens;
+		int finishedBefore = FreeBuyNet.Finished;
+		Step("night shop saved reload: restart the night again (CRestartDayEvent)", delegate
+		{
+			em.CreateEntity(typeof(CRestartDayEvent));
+		});
+		until = Time.realtimeSinceStartup + 120f;
+		while (Time.realtimeSinceStartup < until && !(FreeBuyNet.WorldLoads > loadsBefore && FreeBuyNet.RestaurantEntries > entriesBefore && InRestaurant(out em) && Count<SIsNightTime>(em) > 0))
+		{
+			yield return null;
+		}
+		// The opener decides within a few frames; give it time, as a player would see it.
+		for (int i = 0; i < 120; i++)
+		{
+			yield return null;
+		}
+		bool inside = InRestaurant(out em) && Count<SKitchenMarker>(em) > 0;
+		Check("night shop saved reload: the night was reloaded again", inside && FreeBuyNet.WorldLoads > loadsBefore && FreeBuyNet.RestaurantEntries > entriesBefore && Count<SIsNightTime>(em) > 0 && FreeBuyShop.DayOf(em) == day, "loads " + loadsBefore + " -> " + FreeBuyNet.WorldLoads + ", entries " + entriesBefore + " -> " + FreeBuyNet.RestaurantEntries);
+		Check("night shop saved reload: the night stays done, the shop does not open again", FreeBuyNet.LoadedNightOpens == opensBefore && FreeBuyNet.Finished == finishedBefore && (FreeBuyNet.Session == null || FreeBuyNet.Session.Done) && !FreeBuyWindow.IsOpen && !FreeBuyWindow.CanReopen, "opens " + opensBefore + " -> " + FreeBuyNet.LoadedNightOpens + ", session " + (FreeBuyNet.Session?.Day.ToString() ?? "none") + ", window " + FreeBuyWindow.IsOpen);
 	}
 
 	/// <summary>Starts the day like "everyone ready", ends it at once (SIsDebugSpeedrun) and checks the night's roll.</summary>
@@ -839,6 +892,7 @@ public partial class SelfTest
 			yield break;
 		}
 		int day = FreeBuyShop.DayOf(em);
+		int entriesAtDay = FreeBuyNet.RestaurantEntries;
 		Info("night shop day cycle " + tag + ": day " + day + " started");
 		yield return new WaitForSecondsRealtime(1f);
 		int suppressedBefore = FreeBuyShop.SuppressedRolls;
@@ -884,6 +938,7 @@ public partial class SelfTest
 			Check("night shop day cycle free: the vanilla roll was skipped", FreeBuyShop.SuppressedRolls == suppressedBefore + 1 && FreeBuyShop.LastSuppressedDay == day, "suppressed " + suppressedBefore + " -> " + FreeBuyShop.SuppressedRolls + ", day " + FreeBuyShop.LastSuppressedDay);
 			Check("night shop day cycle free: no shop requests, no new letters at the door", requestsAtNight == 0 && pending == 0 && lettersAfter == lettersBefore, "CNewShop " + requestsAtNight + "/" + pending + ", letters " + lettersBefore + " -> " + lettersAfter);
 			Check("night shop day cycle free: the night's session started", FreeBuyNet.Session != null && FreeBuyNet.Session.Day == day && (FreeBuyNet.Session.Open || FreeBuyNet.Session.Done), (FreeBuyNet.Session == null) ? "none" : ("day " + FreeBuyNet.Session.Day));
+			Check("night shop day cycle free: a normal day / night is no reload (one session, from the skipped roll)", FreeBuyNet.RestaurantEntries == entriesAtDay && FreeBuyNet.LastStartReason == "the night's roll was skipped", "entries " + entriesAtDay + " -> " + FreeBuyNet.RestaurantEntries + ", reason " + FreeBuyNet.LastStartReason);
 			yield return ShopSession("night1", openThroughChannel: false);
 			Check("night shop day cycle free: one finished session", FreeBuyNet.Finished == finishedBefore + 1);
 			Check("night shop day cycle free: the night cannot be shopped twice", FreeBuyNet.State != null && !FreeBuyNet.State.CanStart && !FreeBuyWindow.CanReopen);

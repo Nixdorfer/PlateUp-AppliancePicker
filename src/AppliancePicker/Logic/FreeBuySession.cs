@@ -629,6 +629,17 @@ public sealed class CompletedNights
 		return unsaved.Count;
 	}
 
+	/// <summary>A full save of the restaurant: every night finished so far has its letters in it. Returns how many changed.</summary>
+	public int MarkSaved()
+	{
+		List<string> unsaved = _nights.Where((KeyValuePair<string, bool> n) => !n.Value).Select((KeyValuePair<string, bool> n) => n.Key).ToList();
+		foreach (string key in unsaved)
+		{
+			_nights[key] = true;
+		}
+		return unsaved.Count;
+	}
+
 	public void Clear()
 	{
 		_nights.Clear();

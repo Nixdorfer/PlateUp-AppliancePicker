@@ -4,6 +4,7 @@ using System.Linq;
 using AppliancePicker.Logic;
 using AppliancePicker.Net;
 using Controllers;
+using HarmonyLib;
 using Kitchen;
 using KitchenMods;
 using Unity.Collections;
@@ -34,6 +35,19 @@ public static class FreeBuyNet
 	private static World _kitchenWorld;
 
 	private static bool _wasKitchen;
+
+	/// <summary>
+	/// Full world loads / saves of this game process (<see cref="FullWorldPersistencePatch" />). "Restart day", leaving
+	/// practice mode and every other LoadFullAutosave clear and reload the scene inside the same world, without a host
+	/// frame outside the kitchen (seen in game), so a load is counted where it happens.
+	/// </summary>
+	internal static int WorldLoads;
+
+	internal static int WorldSaves;
+
+	private static int _loadsSeen;
+
+	private static int _savesSeen;
 
 	/// <summary>Self-test: times a restaurant was entered / loaded, nights it made shoppable again, the night save state at the last finish.</summary>
 	internal static int RestaurantEntries { get; private set; }
@@ -303,10 +317,22 @@ public static class FreeBuyNet
 	/// <summary>Host, every frame (FreeBuyHostSystem).</summary>
 	internal static void HostUpdate(World world, bool kitchen, bool night, bool day, bool blocked, bool dayKnown, int dayNumber, string restaurant, IEnumerable<int> machines, bool nightSaved)
 	{
-		if (kitchen && (!_wasKitchen || _kitchenWorld != world))
+		if (kitchen && _wasKitchen && _kitchenWorld == world && _savesSeen != WorldSaves)
 		{
-			RestaurantEntered("entered");
+			// A full save in the restaurant (entering practice mode, quit to the HQ, ...): the letters of every night
+			// finished so far are in it, so a later reload keeps those nights done.
+			int saved = Completed.MarkSaved();
+			if (saved > 0)
+			{
+				Debug.Log("[Dory's Appliance Picker] Night shop: full save, " + saved + " finished night(s) now have their letters in the save");
+			}
 		}
+		_savesSeen = WorldSaves;
+		if (kitchen && (!_wasKitchen || _kitchenWorld != world || _loadsSeen != WorldLoads))
+		{
+			RestaurantEntered((_wasKitchen && _kitchenWorld == world) ? "reloaded in place" : "entered");
+		}
+		_loadsSeen = WorldLoads;
 		_wasKitchen = kitchen;
 		if (kitchen)
 		{
@@ -408,6 +434,7 @@ public static class FreeBuyNet
 	private static void RestaurantEntered(string why)
 	{
 		RestaurantEntries++;
+		Debug.Log("[Dory's Appliance Picker] Night shop: restaurant " + why);
 		if (Session != null)
 		{
 			// A session of the restaurant as it was before: its letters (if any) are not in this world.
@@ -568,6 +595,31 @@ public class FreeBuyHostSystem : GenericSystemBase, IModSystem
 		catch (Exception ex)
 		{
 			Debug.LogError("[Dory's Appliance Picker] Night shop: " + ex);
+		}
+	}
+}
+
+/// <summary>Counts full world loads / saves for <see cref="FreeBuyNet" /> (reloads in place, saves that hold a night's letters).</summary>
+[HarmonyPatch]
+internal static class FullWorldPersistencePatch
+{
+	[HarmonyPostfix]
+	[HarmonyPatch(typeof(FullWorldSaveSystem), nameof(FullWorldSaveSystem.Load))]
+	private static void AfterLoad(bool __result)
+	{
+		if (__result)
+		{
+			FreeBuyNet.WorldLoads++;
+		}
+	}
+
+	[HarmonyPostfix]
+	[HarmonyPatch(typeof(FullWorldSaveSystem), nameof(FullWorldSaveSystem.Save))]
+	private static void AfterSave(bool __result)
+	{
+		if (__result)
+		{
+			FreeBuyNet.WorldSaves++;
 		}
 	}
 }
