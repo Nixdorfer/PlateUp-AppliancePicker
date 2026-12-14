@@ -20,7 +20,10 @@ public static class FreeBuyOps
 
 	public const string Clear = "fb_clear";
 
-	/// <summary>Machine Id (InputSourceIdentifier) is ready (Count = 1) or not (Count = 0).</summary>
+	/// <summary>
+	/// Machine Id (InputSourceIdentifier) is ready for the cart it was shown (Count = that cart's
+	/// <see cref="FreeBuyState.CartStamp" />) or not ready (Count = 0). A ready for an older cart is refused.
+	/// </summary>
 	public const string Ready = "fb_ready";
 
 	/// <summary>Only send the state back.</summary>
@@ -48,6 +51,9 @@ public sealed class FreeBuyState
 
 	/// <summary>Bumps with every change of this session.</summary>
 	public int Version;
+
+	/// <summary>Identifies the cart's content: changes with every cart change (a Ready names the cart it agrees to).</summary>
+	public int CartStamp;
 
 	public int Day;
 
@@ -131,6 +137,7 @@ public sealed class FreeBuyState
 		StringBuilder sb = new StringBuilder(Prefix);
 		Put(sb, "s", I(Session));
 		Put(sb, "v", I(Version));
+		Put(sb, "cs", I(CartStamp));
 		Put(sb, "d", I(Day));
 		Put(sb, "m", I(Mode));
 		Put(sb, "f", I((Open ? 1 : 0) | (Done ? 2 : 0) | (Blocked ? 4 : 0) | (CanStart ? 8 : 0) | (RandomPrices ? 16 : 0)));
@@ -168,6 +175,7 @@ public sealed class FreeBuyState
 		{
 			Session = ToInt(Get(map, "s")),
 			Version = ToInt(Get(map, "v")),
+			CartStamp = ToInt(Get(map, "cs")),
 			Day = ToInt(Get(map, "d")),
 			Mode = ToInt(Get(map, "m")),
 			Open = (flags & 1) != 0,
@@ -253,6 +261,16 @@ public sealed class FreeBuySession
 		Id = id;
 		Day = day;
 		Open = true;
+		CartStamp = FirstCartStamp(id);
+	}
+
+	/// <summary>
+	/// The first cart stamp of session <paramref name="id" />: sessions start far apart, so a Ready that was sent
+	/// for another night's cart never matches this session's cart.
+	/// </summary>
+	public static int FirstCartStamp(int id)
+	{
+		return 1 + (int)((uint)id % 20000u) * 100000;
 	}
 
 	public int Id { get; }
@@ -270,6 +288,9 @@ public sealed class FreeBuySession
 	public int Spawned { get; private set; }
 
 	public int Version { get; private set; }
+
+	/// <summary>Changes with every cart change; a Ready request names the stamp of the cart the player saw.</summary>
+	public int CartStamp { get; private set; }
 
 	public FreeBuyCart Cart { get; } = new FreeBuyCart();
 
@@ -290,6 +311,7 @@ public sealed class FreeBuySession
 	private void CartChanged()
 	{
 		_ready.Clear();
+		CartStamp = (CartStamp == int.MaxValue) ? 1 : (CartStamp + 1);
 		Changed();
 	}
 
@@ -408,7 +430,7 @@ public sealed class FreeBuySession
 			}
 			return false;
 		case FreeBuyOps.Ready:
-			return SetReady(id, count != 0);
+			return (count == 0) ? SetReady(id, ready: false) : SetReadyFor(id, count);
 		default:
 			return false;
 		}
@@ -427,6 +449,19 @@ public sealed class FreeBuySession
 			Changed();
 		}
 		return changed;
+	}
+
+	/// <summary>
+	/// Ready for the cart with stamp <paramref name="cartStamp" /> (what the player saw when clicking). Refused when
+	/// the cart changed in between (another player's +/− arrived first): the player has to look again.
+	/// </summary>
+	public bool SetReadyFor(int machine, int cartStamp)
+	{
+		if (cartStamp != CartStamp)
+		{
+			return false;
+		}
+		return SetReady(machine, ready: true);
 	}
 
 	/// <summary>Everyone was ready and the letters were spawned: the session is over.</summary>
@@ -451,6 +486,7 @@ public sealed class FreeBuySession
 		{
 			Session = Id,
 			Version = Version,
+			CartStamp = CartStamp,
 			Day = Day,
 			Mode = mode,
 			Open = Open,
@@ -464,5 +500,52 @@ public sealed class FreeBuySession
 			Present = _present.ToList(),
 			Ready = _ready.ToList()
 		};
+	}
+}
+
+/// <summary>
+/// The nights (restaurant seed : day) whose shop session finished, so the shop is not offered twice on one night.
+/// The game saves a restaurant once per night, on the night's first unpaused frame (FullSaveAtNight), so letters
+/// spawned after that save are in no save file: when the restaurant is loaded again, that night has no letters and
+/// may be shopped again (<see cref="ForgetUnsaved" />). A session finished before the night's save keeps the night
+/// done, because the coming save holds its letters. Pure (verified offline).
+/// </summary>
+public sealed class CompletedNights
+{
+	private readonly Dictionary<string, bool> _nights = new Dictionary<string, bool>();
+
+	public int Count => _nights.Count;
+
+	/// <summary>
+	/// A session finished. <paramref name="lettersInSave" />: the night's save had not happened yet, so it will hold
+	/// the letters.
+	/// </summary>
+	public void Add(string key, bool lettersInSave)
+	{
+		if (key != null)
+		{
+			_nights[key] = lettersInSave;
+		}
+	}
+
+	public bool Contains(string key)
+	{
+		return key != null && _nights.ContainsKey(key);
+	}
+
+	/// <summary>A restaurant was (re)loaded: nights whose letters are in no save can be shopped again. Returns how many.</summary>
+	public int ForgetUnsaved()
+	{
+		List<string> unsaved = _nights.Where((KeyValuePair<string, bool> n) => !n.Value).Select((KeyValuePair<string, bool> n) => n.Key).ToList();
+		foreach (string key in unsaved)
+		{
+			_nights.Remove(key);
+		}
+		return unsaved.Count;
+	}
+
+	public void Clear()
+	{
+		_nights.Clear();
 	}
 }

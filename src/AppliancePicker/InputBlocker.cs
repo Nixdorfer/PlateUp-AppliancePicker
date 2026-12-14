@@ -49,6 +49,11 @@ public sealed class InputBlocker : IInputConsumer
 		{
 			_mouseLatched = false;
 		}
+		if (FreeBuy.FreeBuyWindow.IsOpen)
+		{
+			// The night shop opens by itself: controllers drive it through the game's menu actions.
+			FreeBuy.FreeBuyWindow.Instance?.OnMenuInput(player_id, state);
+		}
 		return IsBlocking ? InputConsumerState.Terminated : InputConsumerState.NotConsumed;
 	}
 }

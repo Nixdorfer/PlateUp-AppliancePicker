@@ -73,6 +73,12 @@ public static class FreeBuyShop
 	/// <summary>Appliance of each letter in <see cref="LastEntities" />.</summary>
 	internal static List<int> LastIds { get; private set; } = new List<int>();
 
+	/// <summary>Each letter as it was created (the self-test checks it even when a mod opens the letters at once).</summary>
+	internal static List<CLetterBlueprint> LastLetters { get; private set; } = new List<CLetterBlueprint>();
+
+	/// <summary>Price passed as forcePrice per letter (-1: the appliance's own price; random prices card).</summary>
+	internal static List<int> LastForcedPrices { get; private set; } = new List<int>();
+
 	/// <summary>Price multiplier of the last finished session (self-test).</summary>
 	internal static float LastMultiplier { get; private set; } = 1f;
 
@@ -260,6 +266,8 @@ public static class FreeBuyShop
 		LastEntities = new List<Entity>();
 		LastSpots = new List<SpawnPlacer.Spot>();
 		LastIds = new List<int>();
+		LastLetters = new List<CLetterBlueprint>();
+		LastForcedPrices = new List<int>();
 		if (letters == null || letters.Count == 0)
 		{
 			return 0;
@@ -278,7 +286,10 @@ public static class FreeBuyShop
 		{
 			int id = letters[i];
 			int forcePrice = randomPrices ? RandomPrice() : (-1);
-			LastEntities.Add(PostHelpers.CreateBlueprintLetter(em, spots[i].Position, id, multiplier, forcePrice, red));
+			Entity letter = PostHelpers.CreateBlueprintLetter(em, spots[i].Position, id, multiplier, forcePrice, red);
+			LastEntities.Add(letter);
+			LastLetters.Add(em.HasComponent<CLetterBlueprint>(letter) ? em.GetComponentData<CLetterBlueprint>(letter) : default(CLetterBlueprint));
+			LastForcedPrices.Add(forcePrice);
 			LastSpots.Add(spots[i]);
 			LastIds.Add(id);
 			if (!kinds.TryGetValue(id, out var list))

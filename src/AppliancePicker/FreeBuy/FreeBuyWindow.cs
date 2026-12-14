@@ -10,6 +10,8 @@ using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
 using Font = UnityEngine.Font;
+using ButtonState = Controllers.ButtonState;
+using InputState = Controllers.InputState;
 
 namespace AppliancePicker.FreeBuy;
 
@@ -18,6 +20,9 @@ namespace AppliancePicker.FreeBuy;
 /// name, letter price and "+"; right: the shared cart with − / + / × per blueprint, the total price (information only)
 /// and who is ready. Bottom: Cancel (close, not ready) and Ready (toggles). Opens by itself for every player when the
 /// night's session starts; while it is still open for the night it can be reopened from the F6 picker's sidebar.
+/// Game input is blocked while it is open (InputBlocker); controllers (and the keyboard's menu keys) drive it through
+/// the game's menu actions instead: D-pad / stick choose a blueprint, A adds, X removes one copy, Start toggles Ready,
+/// B closes (see <see cref="OnMenuInput" />).
 /// </summary>
 public class FreeBuyWindow : MonoBehaviour
 {
@@ -42,6 +47,9 @@ public class FreeBuyWindow : MonoBehaviour
 		public Text BadgeText;
 
 		public Button Plus;
+
+		/// <summary>Gold frame of the controller's current blueprint.</summary>
+		public GameObject Focus;
 
 		public bool Rendered;
 	}
@@ -148,6 +156,32 @@ public class FreeBuyWindow : MonoBehaviour
 	private CursorLockMode _savedCursorLock;
 
 	private FreeBuyState _shown;
+
+	/// <summary>Columns of the blueprint grid (controller navigation moves by a row).</summary>
+	private const int Columns = 5;
+
+	private const float CellHeight = 196f;
+
+	private const float CellSpacing = 8f;
+
+	/// <summary>The controller's current blueprint (appliance ID, 0: none yet).</summary>
+	private int _focusId;
+
+	/// <summary>The session the controller's blueprint belongs to (a new night starts without one).</summary>
+	private int _focusSession;
+
+	/// <summary>A controller / menu key was used since the window opened (the controls hint stays visible).</summary>
+	private bool _padUsed;
+
+	/// <summary>Per local player: menu buttons held last frame, and when a held direction repeats.</summary>
+	private readonly Dictionary<int, int> _padHeld = new Dictionary<int, int>();
+
+	private readonly Dictionary<int, float> _padRepeatAt = new Dictionary<int, float>();
+
+	/// <summary>The cart (session, stamp) this machine last said Ready to; 0: none pending.</summary>
+	private int _readySentStamp;
+
+	private int _readySentSession;
 
 	/// <summary>True while the night shop window is open (game input is blocked then, see InputBlocker).</summary>
 	public static bool IsOpen { get; private set; }
@@ -265,6 +299,12 @@ public class FreeBuyWindow : MonoBehaviour
 		ApplianceRegistry.EnsureCurrent();
 		EnsureBuilt();
 		EnsureEventSystem();
+		if (!IsOpen)
+		{
+			_padHeld.Clear();
+			_padRepeatAt.Clear();
+			_padUsed = false;
+		}
 		IsOpen = true;
 		_root.SetActive(value: true);
 		_shown = null;
@@ -298,8 +338,9 @@ public class FreeBuyWindow : MonoBehaviour
 		FreeBuyState state = FreeBuyNet.State;
 		if (state != null && state.IsReady(FreeBuyNet.LocalMachine))
 		{
-			FreeBuyNet.SetReady(ready: false);
+			FreeBuyNet.SetReady(ready: false, state.CartStamp);
 		}
+		_readySentStamp = 0;
 		Close();
 	}
 
@@ -476,8 +517,13 @@ public class FreeBuyWindow : MonoBehaviour
 		{
 			return;
 		}
-		if (!FreeBuyNet.SetReady(!state.IsReady(FreeBuyNet.LocalMachine)))
+		bool ready = !state.IsReady(FreeBuyNet.LocalMachine);
+		// The Ready names the cart shown now: if another player's change reaches the host first, it is refused.
+		_readySentStamp = ready ? state.CartStamp : 0;
+		_readySentSession = state.Session;
+		if (!FreeBuyNet.SetReady(ready, state.CartStamp))
 		{
+			_readySentStamp = 0;
 			ShowMessage(FreeBuyText.T("The host doesn't run the same version of this mod."));
 		}
 	}
@@ -498,17 +544,26 @@ public class FreeBuyWindow : MonoBehaviour
 		}
 		bool fresh = _shown != state;
 		_shown = state;
+		if (state.Session != _focusSession)
+		{
+			_focusSession = state.Session;
+			_focusId = 0;
+			ShowFocus(scroll: false);
+		}
 		if (fresh)
 		{
 			_title.text = FreeBuyText.F("Night shop · day {0}", state.Day);
 			string catalogKey = string.Join(",", state.Catalog.Select((int id) => id.ToString()).ToArray()) + "|" + string.Join(",", state.Prices.Select((int p) => p.ToString()).ToArray()) + "|" + state.RandomPrices;
+			bool rebuilt = false;
 			if (catalogKey != _catalogKey)
 			{
 				_catalogKey = catalogKey;
 				BuildCells(state);
+				rebuilt = true;
 			}
 			string cartKey = string.Join(",", state.Cart.Select((KeyValuePair<int, int> p) => p.Key + ":" + p.Value).ToArray());
-			if (cartKey != _cartKey)
+			// New cells start without badges: show the cart on them even when the cart itself did not change.
+			if (rebuilt || cartKey != _cartKey)
 			{
 				_cartKey = cartKey;
 				BuildCart(state);
@@ -524,6 +579,12 @@ public class FreeBuyWindow : MonoBehaviour
 			_cartEmpty.gameObject.SetActive(state.CartTotal == 0);
 			_total.text = state.RandomPrices ? FreeBuyText.F("Total price: {0} (random prices tonight)", PriceText(state.TotalPrice)) : FreeBuyText.F("Total price: {0}", PriceText(state.TotalPrice));
 		}
+		if (_readySentStamp != 0 && state.Session == _readySentSession && state.CartStamp != _readySentStamp && !state.IsReady(FreeBuyNet.LocalMachine))
+		{
+			// Our Ready was for an older cart (refused), or the cart changed after it (every ready is cleared).
+			_readySentStamp = 0;
+			ShowMessage(FreeBuyText.T("The cart changed: check it and press Ready again."));
+		}
 		string readyKey = string.Join(",", state.Present.Select((int m) => m.ToString()).ToArray()) + "|" + string.Join(",", state.Ready.Select((int m) => m.ToString()).ToArray()) + "|" + state.Blocked + "|" + Localisation.CurrentLocale;
 		if (fresh || readyKey != _readyKey)
 		{
@@ -536,6 +597,10 @@ public class FreeBuyWindow : MonoBehaviour
 			_readyInfo.text = ReadyText(state);
 		}
 		string status = (Time.unscaledTime < _messageUntil) ? _message : (state.Blocked ? FreeBuyText.T("Waiting for the game's popup / card choice…") : FreeBuyText.T("Adding to the cart and Ready are free. The letters arrive at the door; each blueprint is then bought at its price, as usual."));
+		if (ShowControllerHint)
+		{
+			status = status + "\n" + FreeBuyText.T("Controller: D-pad choose · A add · X remove one · Start Ready · B close");
+		}
 		if (_status.text != status)
 		{
 			_status.text = status;
@@ -602,6 +667,7 @@ public class FreeBuyWindow : MonoBehaviour
 		}
 		_gridEmpty.text = FreeBuyText.T(state.Blocked ? "Waiting for the game's popup / card choice…" : "No blueprint can be bought tonight.");
 		ApplyFilter(resetScroll: true);
+		ShowFocus(scroll: true);
 	}
 
 	private Cell MakeCell(FreeBuyItem item, bool randomPrices)
@@ -640,6 +706,20 @@ public class FreeBuyWindow : MonoBehaviour
 		Text badgeText = MakeText(badge.transform, "Count", 0f, 0f, 50f, 24f, 15, TextAnchor.MiddleCenter);
 		badgeText.color = new Color(0.7f, 0.95f, 0.35f, 1f);
 		badge.SetActive(value: false);
+		GameObject focus = new GameObject("Focus", typeof(RectTransform));
+		focus.transform.SetParent(gameObject.transform, worldPositionStays: false);
+		Place(focus, 0f, 0f, 140f, CellHeight);
+		foreach ((float x, float y, float w, float h) bar in new (float, float, float, float)[4]
+		{
+			(0f, 0f, 140f, 4f),
+			(0f, CellHeight - 4f, 140f, 4f),
+			(0f, 0f, 4f, CellHeight),
+			(136f, 0f, 4f, CellHeight)
+		})
+		{
+			Place(Box(focus.transform, "Edge", Gold), bar.x, bar.y, bar.w, bar.h).GetComponent<Image>().raycastTarget = false;
+		}
+		focus.SetActive(value: false);
 		Text plusText;
 		Button plus = MakeButton(gameObject.transform, "Add", 4f, 166f, 132f, 26f, Teal, out plusText, 14);
 		plusText.text = FreeBuyText.T("+ Add to cart");
@@ -657,7 +737,8 @@ public class FreeBuyWindow : MonoBehaviour
 			Price = price,
 			Badge = badge,
 			BadgeText = badgeText,
-			Plus = plus
+			Plus = plus,
+			Focus = focus
 		};
 		plus.onClick.AddListener(delegate
 		{
@@ -817,6 +898,218 @@ public class FreeBuyWindow : MonoBehaviour
 		}
 	}
 
+	// ---------------------------------------------------------------- controller / menu keys
+
+	/// <summary>The controls hint is shown when a controller is connected or the menu keys were used.</summary>
+	private bool ShowControllerHint
+	{
+		get
+		{
+			if (_padUsed)
+			{
+				return true;
+			}
+			try
+			{
+				return Input.GetJoystickNames().Any((string n) => !string.IsNullOrEmpty(n));
+			}
+			catch (Exception)
+			{
+				return false;
+			}
+		}
+	}
+
+	private const int PadUp = 1;
+
+	private const int PadDown = 2;
+
+	private const int PadLeft = 4;
+
+	private const int PadRight = 8;
+
+	private const int PadSelect = 16;
+
+	private const int PadInteract = 32;
+
+	private const int PadCancel = 64;
+
+	private const int PadTrigger = 128;
+
+	private static bool Down(ButtonState state)
+	{
+		// While the window blocks the game (InputConsumerState.Terminated) the game stores every button as Consumed,
+		// so a held button reads Consumed and never Pressed: edges are found here.
+		return state == ButtonState.Pressed || state == ButtonState.Held || state == ButtonState.Consumed;
+	}
+
+	internal static int PadMask(InputState state)
+	{
+		return (Down(state.MenuUp) ? PadUp : 0) | (Down(state.MenuDown) ? PadDown : 0) | (Down(state.MenuLeft) ? PadLeft : 0) | (Down(state.MenuRight) ? PadRight : 0) | (Down(state.MenuSelect) ? PadSelect : 0) | (Down(state.InteractAction) ? PadInteract : 0) | (Down(state.MenuCancel) ? PadCancel : 0) | (Down(state.MenuTrigger) ? PadTrigger : 0);
+	}
+
+	/// <summary>
+	/// A local player's input while the window is open (InputBlocker): the game's menu actions, so controllers work
+	/// with the player's own bindings. D-pad / stick (menu directions) choose a blueprint, A (menu select) adds it, X
+	/// (interact) removes one copy, Start (menu, not the Esc key) toggles Ready, B (menu back) closes the window.
+	/// </summary>
+	internal void OnMenuInput(int player, InputState state)
+	{
+		if (!IsOpen || _root == null || Main.ShowMenu || (_search != null && _search.isFocused))
+		{
+			return;
+		}
+		int held = PadMask(state);
+		if (!_padHeld.TryGetValue(player, out var before))
+		{
+			// The first frame after opening: buttons already held (e.g. the grab button) do nothing.
+			_padHeld[player] = held;
+			return;
+		}
+		_padHeld[player] = held;
+		int pressed = held & ~before;
+		int directions = held & (PadUp | PadDown | PadLeft | PadRight);
+		float now = Time.unscaledTime;
+		if ((pressed & (PadUp | PadDown | PadLeft | PadRight)) != 0)
+		{
+			_padRepeatAt[player] = now + 0.4f;
+		}
+		else if (directions != 0 && _padRepeatAt.TryGetValue(player, out var at) && now >= at)
+		{
+			_padRepeatAt[player] = now + 0.12f;
+			pressed |= directions;
+		}
+		if (pressed == 0)
+		{
+			return;
+		}
+		_padUsed = true;
+		int dx = (((pressed & PadRight) != 0) ? 1 : 0) - (((pressed & PadLeft) != 0) ? 1 : 0);
+		int dy = (((pressed & PadDown) != 0) ? 1 : 0) - (((pressed & PadUp) != 0) ? 1 : 0);
+		if (dx != 0 || dy != 0)
+		{
+			MoveFocus(dx, dy);
+		}
+		else if ((pressed & PadSelect) != 0)
+		{
+			if (FocusedVisible())
+			{
+				AddToCart(_focusId);
+			}
+			else
+			{
+				MoveFocus(0, 0);
+			}
+		}
+		else if ((pressed & PadInteract) != 0)
+		{
+			if (FocusedVisible())
+			{
+				FreeBuyNet.Send(FreeBuyOps.Decrement, _focusId);
+			}
+		}
+		else if ((pressed & PadCancel) != 0)
+		{
+			Cancel();
+		}
+		else if ((pressed & PadTrigger) != 0 && !Input.GetKey(KeyCode.Escape))
+		{
+			// The keyboard's Esc is a menu trigger too: it closes the window (Update), Start toggles Ready.
+			ToggleReady();
+		}
+	}
+
+	private List<Cell> VisibleCells()
+	{
+		return _cells.Where((Cell c) => c.Root != null && c.Root.activeSelf).ToList();
+	}
+
+	private bool FocusedVisible()
+	{
+		return _focusId != 0 && _cells.Any((Cell c) => c.Id == _focusId && c.Root != null && c.Root.activeSelf);
+	}
+
+	/// <summary>Moves the controller's blueprint by columns / rows (0, 0: the first blueprint when none is chosen).</summary>
+	private void MoveFocus(int dx, int dy)
+	{
+		List<Cell> visible = VisibleCells();
+		if (visible.Count == 0)
+		{
+			return;
+		}
+		int index = visible.FindIndex((Cell c) => c.Id == _focusId);
+		if (index < 0)
+		{
+			index = 0;
+		}
+		else
+		{
+			int column = index % Columns;
+			int target = index + dy * Columns;
+			if (dx != 0)
+			{
+				int newColumn = column + dx;
+				if (newColumn >= 0 && newColumn < Columns)
+				{
+					target += dx;
+				}
+			}
+			if (target >= 0 && target < visible.Count)
+			{
+				index = target;
+			}
+			else if (dy > 0 && index / Columns < (visible.Count - 1) / Columns)
+			{
+				index = visible.Count - 1;
+			}
+		}
+		_focusId = visible[index].Id;
+		ShowFocus(scroll: true);
+	}
+
+	/// <summary>Shows the gold frame on the controller's blueprint and scrolls it into view.</summary>
+	private void ShowFocus(bool scroll)
+	{
+		int visibleIndex = -1;
+		int i = 0;
+		foreach (Cell cell in _cells)
+		{
+			bool on = cell.Id == _focusId && _focusId != 0;
+			if (cell.Focus != null && cell.Focus.activeSelf != on)
+			{
+				cell.Focus.SetActive(on);
+			}
+			if (cell.Root != null && cell.Root.activeSelf)
+			{
+				if (on)
+				{
+					visibleIndex = i;
+				}
+				i++;
+			}
+		}
+		if (!scroll || visibleIndex < 0 || _gridScroll == null)
+		{
+			return;
+		}
+		Canvas.ForceUpdateCanvases();
+		float top = 10f + (float)(visibleIndex / Columns) * (CellHeight + CellSpacing);
+		float bottom = top + CellHeight;
+		float view = _gridScroll.viewport.rect.height;
+		float y = _gridContent.anchoredPosition.y;
+		if (top - 10f < y)
+		{
+			y = top - 10f;
+		}
+		else if (bottom + 10f > y + view)
+		{
+			y = bottom + 10f - view;
+		}
+		y = Mathf.Clamp(y, 0f, Mathf.Max(0f, _gridContent.rect.height - view));
+		_gridScroll.StopMovement();
+		_gridContent.anchoredPosition = new Vector2(_gridContent.anchoredPosition.x, y);
+	}
+
 	// ---------------------------------------------------------------- the picker's sidebar entry
 
 	/// <summary>Adds the "Night shop" entry on top of the F6 picker's sidebar; it shows itself while the shop can be opened.</summary>
@@ -961,6 +1254,36 @@ public class FreeBuyWindow : MonoBehaviour
 			RenderPictures();
 		}
 	}
+
+	internal int FocusId => _focusId;
+
+	internal bool ControllerHintShown => _status != null && _status.text.Contains("\n");
+
+	internal string StatusText => (_status != null) ? _status.text : "";
+
+	/// <summary>Self-test: the grid is rebuilt (as after a catalog / price change) while the cart stays the same.</summary>
+	internal void TestRebuildCells()
+	{
+		_catalogKey = null;
+		_shown = null;
+		Show(FreeBuyNet.State);
+	}
+
+	internal Text StatusTextComponent => _status;
+
+	/// <summary>Self-test: as if this machine had said Ready to the cart with <paramref name="stamp" />.</summary>
+	internal void TestPretendReadySent(int stamp)
+	{
+		_readySentStamp = stamp;
+		_readySentSession = FreeBuyNet.State?.Session ?? 0;
+	}
+
+	internal void TestClearMessage()
+	{
+		_messageUntil = 0f;
+	}
+
+	internal float GridScrollY => (_gridContent != null) ? _gridContent.anchoredPosition.y : 0f;
 
 	internal void TestRefresh()
 	{

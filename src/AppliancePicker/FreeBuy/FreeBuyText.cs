@@ -36,7 +36,9 @@ public static class FreeBuyText
 		["No blueprint can be bought tonight."] = "今晚没有可以购买的蓝图。",
 		["The cart is full ({0} at most, {1} of each)"] = "购物车已满（最多 {0} 张，每种最多 {1} 张）",
 		["The host doesn't run the same version of this mod."] = "主机没有运行相同版本的本模组。",
-		["{0} results for \"{1}\""] = "搜索「{1}」：{0} 个结果"
+		["{0} results for \"{1}\""] = "搜索「{1}」：{0} 个结果",
+		["The cart changed: check it and press Ready again."] = "购物车有变动：请确认后再次点击就绪。",
+		["Controller: D-pad choose · A add · X remove one · Start Ready · B close"] = "手柄：方向键选择 · A 加入 · X 减少一张 · Start 就绪 · B 关闭"
 	};
 
 	public static string T(string english)

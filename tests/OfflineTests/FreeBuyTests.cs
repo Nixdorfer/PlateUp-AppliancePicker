@@ -22,7 +22,58 @@ public static class FreeBuyTests
 		RuleTests();
 		CartTests();
 		SessionTests();
+		ReadyStampTests();
+		CompletedNightTests();
 		StateTests();
+	}
+
+	/// <summary>A Ready names the cart it agrees to (two clients changing / readying at the same time).</summary>
+	private static void ReadyStampTests()
+	{
+		FreeBuySession s = NewSession(1, 2);
+		int empty = s.CartStamp;
+		Check("stamp: a new session starts at its own stamp", empty == FreeBuySession.FirstCartStamp(s.Id) && empty > 0 && FreeBuySession.FirstCartStamp(-123456789) > 0 && FreeBuySession.FirstCartStamp(int.MinValue) > 0);
+		s.Apply(FreeBuyOps.Add, 100, 1);
+		int one = s.CartStamp;
+		Check("stamp: a cart change changes the stamp", one != empty);
+		s.SetReady(1, ready: true);
+		s.SetBlocked(blocked: true);
+		s.SetBlocked(blocked: false);
+		s.SetPresent(new int[3] { 1, 2, 3 });
+		s.SetPresent(new int[2] { 1, 2 });
+		Check("stamp: ready / blocked / players do not change the stamp", s.CartStamp == one);
+		Check("stamp: ready over the channel for the cart shown", s.Apply(FreeBuyOps.Ready, 1, one) && s.Ready.Contains(1));
+		// Client B adds Sink; client A's Ready (sent while A still saw the old cart) arrives after it.
+		s.Apply(FreeBuyOps.Add, 200, 1);
+		Check("stamp: the add cleared every ready", s.Ready.Count == 0);
+		Check("stamp: a Ready for the older cart is refused", !s.Apply(FreeBuyOps.Ready, 1, one) && !s.Ready.Contains(1) && !s.AllReady);
+		s.Apply(FreeBuyOps.Ready, 2, s.CartStamp);
+		Check("stamp: B's Ready for the new cart counts, A must look again", s.Ready.SequenceEqual(new int[1] { 2 }) && !s.AllReady);
+		Check("stamp: A's Ready for the new cart -> everyone ready", s.Apply(FreeBuyOps.Ready, 1, s.CartStamp) && s.AllReady);
+		Check("stamp: un-ready needs no stamp", s.Apply(FreeBuyOps.Ready, 1, 0) && !s.Ready.Contains(1));
+		Check("stamp: a stamp of another session is refused", !s.Apply(FreeBuyOps.Ready, 1, FreeBuySession.FirstCartStamp(s.Id + 1)) && !s.Apply(FreeBuyOps.Ready, 1, 1));
+		int before = s.CartStamp;
+		s.SetCatalog(new List<int> { 100, 300 }, new List<int> { 20, 60 }, randomPrices: false);
+		Check("stamp: a catalog change that drops a cart entry changes the stamp", s.CartStamp != before && s.Cart.Count(200) == 0);
+		before = s.CartStamp;
+		s.SetCatalog(new List<int> { 100, 300 }, new List<int> { 25, 60 }, randomPrices: false);
+		Check("stamp: a price change alone keeps the stamp", s.CartStamp == before);
+		Check("stamp: travels in the state", FreeBuyState.TryDecode(s.Snapshot(1).Encode(), out var back) && back.CartStamp == s.CartStamp);
+	}
+
+	/// <summary>Finished nights after a reload (the game's night save is made before the shop is done).</summary>
+	private static void CompletedNightTests()
+	{
+		CompletedNights nights = new CompletedNights();
+		nights.Add("seed:3", lettersInSave: false);
+		nights.Add("seed:4", lettersInSave: true);
+		Check("nights: finished nights cannot be shopped again", nights.Contains("seed:3") && nights.Contains("seed:4") && !nights.Contains("seed:5") && !nights.Contains(null));
+		Check("nights: a reload forgets nights whose letters are in no save", nights.ForgetUnsaved() == 1 && !nights.Contains("seed:3"));
+		Check("nights: a night finished before its save stays done (the save holds the letters)", nights.Contains("seed:4") && nights.ForgetUnsaved() == 0 && nights.Count == 1);
+		nights.Add("seed:3", lettersInSave: false);
+		Check("nights: the reloaded night shopped again is done again", nights.Contains("seed:3"));
+		nights.Clear();
+		Check("nights: clear", nights.Count == 0);
 	}
 
 	private static ShopOptionFacts Option(int id, int tags, bool upgrade = false, bool removed = false, int staple = 0)

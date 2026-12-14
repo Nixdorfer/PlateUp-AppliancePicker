@@ -27,7 +27,20 @@ public static class FreeBuyNet
 	/// <summary>A client forgets the host's state when no broadcast came for this long (day started, host left).</summary>
 	private const float StaleAfter = 6.5f;
 
-	private static readonly HashSet<string> Completed = new HashSet<string>();
+	/// <summary>Finished nights of this game process; see <see cref="CompletedNights" /> for why a reload clears some.</summary>
+	private static readonly CompletedNights Completed = new CompletedNights();
+
+	/// <summary>The host world of the last kitchen frame (a different world, or a frame outside the kitchen in between: the restaurant was (re)loaded).</summary>
+	private static World _kitchenWorld;
+
+	private static bool _wasKitchen;
+
+	/// <summary>Self-test: times a restaurant was entered / loaded, nights it made shoppable again, the night save state at the last finish.</summary>
+	internal static int RestaurantEntries { get; private set; }
+
+	internal static int ForgottenNights { get; private set; }
+
+	internal static bool LastFinishAfterNightSave { get; private set; }
 
 	private static int _sessionCounter = 1 + new System.Random().Next(1, 100000) * 100;
 
@@ -158,9 +171,10 @@ public static class FreeBuyNet
 		});
 	}
 
-	public static bool SetReady(bool ready)
+	/// <summary>Ready for the cart this machine shows (<paramref name="cartStamp" />, see FreeBuyState.CartStamp) or not ready.</summary>
+	public static bool SetReady(bool ready, int cartStamp)
 	{
-		return Send(FreeBuyOps.Ready, LocalMachine, ready ? 1 : 0);
+		return Send(FreeBuyOps.Ready, LocalMachine, ready ? cartStamp : 0);
 	}
 
 	/// <summary>Host: a request from the channel (any player, the host's own loop-back included). Returns the state as the reply.</summary>
@@ -275,8 +289,17 @@ public static class FreeBuyNet
 	private static int _catalogFrame = -1000;
 
 	/// <summary>Host, every frame (FreeBuyHostSystem).</summary>
-	internal static void HostUpdate(World world, bool kitchen, bool night, bool day, bool blocked, int dayNumber, string restaurant, IEnumerable<int> machines)
+	internal static void HostUpdate(World world, bool kitchen, bool night, bool day, bool blocked, int dayNumber, string restaurant, IEnumerable<int> machines, bool nightSaved)
 	{
+		if (kitchen && (!_wasKitchen || _kitchenWorld != world))
+		{
+			RestaurantEntered("entered");
+		}
+		_wasKitchen = kitchen;
+		if (kitchen)
+		{
+			_kitchenWorld = world;
+		}
 		HostNight = kitchen && night;
 		HostBlocked = blocked;
 		HostDay = dayNumber;
@@ -344,7 +367,9 @@ public static class FreeBuyNet
 				Debug.LogError("[Dory's Appliance Picker] Night shop letters failed: " + ex);
 			}
 			Session.Finish(spawned);
-			Completed.Add(RestaurantDayKey(Session.Day));
+			// After the night's save these letters are in no save file: a reload of this night may shop again.
+			LastFinishAfterNightSave = nightSaved;
+			Completed.Add(RestaurantDayKey(Session.Day), !nightSaved);
 			Finished++;
 			Debug.Log("[Dory's Appliance Picker] Night shop session " + Session.Id + " done: everyone ready (" + string.Join(",", Session.Present.Select((int m) => m.ToString()).ToArray()) + "), " + spawned + " / " + letters.Count + " letters");
 			changed = true;
@@ -352,6 +377,31 @@ public static class FreeBuyNet
 		if (changed)
 		{
 			MarkDirty();
+		}
+	}
+
+	/// <summary>
+	/// Host: a restaurant was entered (new run, or a save loaded). Nights finished after their night save have no
+	/// letters in the loaded game, so their shop can be opened again from the sidebar.
+	/// </summary>
+	private static void RestaurantEntered(string why)
+	{
+		RestaurantEntries++;
+		if (Session != null)
+		{
+			// A session of the restaurant as it was before: its letters (if any) are not in this world.
+			if (Session.Open)
+			{
+				Session.Discard();
+			}
+			Session = null;
+			_hostSnapshotKey = null;
+		}
+		int forgotten = Completed.ForgetUnsaved();
+		ForgottenNights += forgotten;
+		if (forgotten > 0)
+		{
+			Debug.Log("[Dory's Appliance Picker] Night shop: restaurant " + why + ", " + forgotten + " finished night(s) without saved letters can be shopped again");
 		}
 	}
 
@@ -378,6 +428,13 @@ public static class FreeBuyNet
 		Session = null;
 		Completed.Clear();
 		FreeBuyShop.PendingDay = -1;
+		MarkDirty();
+	}
+
+	/// <summary>Self-test: what entering the restaurant again (a reload) does to the finished nights.</summary>
+	internal static void TestRestaurantEntered()
+	{
+		RestaurantEntered("reloaded (self-test)");
 		MarkDirty();
 	}
 
@@ -415,9 +472,29 @@ public class FreeBuyHostSystem : GenericSystemBase, IModSystem
 
 	private EntityQuery _showing;
 
+	private EntityQuery _nightSaved;
+
+	/// <summary>FullSaveAtNight's private SHasSaved marker was found (self-test).</summary>
+	internal static bool NightSaveMarkerKnown { get; private set; }
+
+	/// <summary>The night's autosave was requested (FullSaveAtNight.SHasSaved exists), last host frame (self-test).</summary>
+	internal static bool NightSaved { get; private set; }
+
 	protected override void Initialise()
 	{
 		base.Initialise();
+		// FullSaveAtNight adds its private SHasSaved singleton when it requests the night's full save (first unpaused
+		// night frame) and removes it on the next night's first frame.
+		Type marker = typeof(FullSaveAtNight).GetNestedType("SHasSaved", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+		NightSaveMarkerKnown = marker != null;
+		if (marker != null)
+		{
+			_nightSaved = GetEntityQuery(ComponentType.ReadOnly(marker));
+		}
+		else
+		{
+			Debug.LogWarning("[Dory's Appliance Picker] FullSaveAtNight.SHasSaved not found: finished nights stay finished after a reload");
+		}
 		_kitchen = GetEntityQuery(typeof(SKitchenMarker));
 		_night = GetEntityQuery(typeof(SIsNightTime));
 		_day = GetEntityQuery(typeof(SIsDayTime));
@@ -467,7 +544,9 @@ public class FreeBuyHostSystem : GenericSystemBase, IModSystem
 					Debug.Log("[Dory's Appliance Picker] Night shop waits for the game: " + FreeBuyNet.BlockReason);
 				}
 			}
-			FreeBuyNet.HostUpdate(base.World, !_kitchen.IsEmptyIgnoreFilter, !_night.IsEmptyIgnoreFilter, !_day.IsEmptyIgnoreFilter, blocked, day, restaurant, _machines);
+			// Unknown marker: assume the night was not saved yet (the night stays done after a reload, the old behaviour).
+			NightSaved = NightSaveMarkerKnown && !_nightSaved.IsEmptyIgnoreFilter;
+			FreeBuyNet.HostUpdate(base.World, !_kitchen.IsEmptyIgnoreFilter, !_night.IsEmptyIgnoreFilter, !_day.IsEmptyIgnoreFilter, blocked, day, restaurant, _machines, NightSaved);
 		}
 		catch (Exception ex)
 		{
