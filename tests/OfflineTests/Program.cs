@@ -556,6 +556,7 @@ public static partial class Program
 		LoadoutTests();
 		LoadoutModeTests();
 		PlacementTests();
+		StackPlacementTests();
 
 		Check("compose (TMP keeps sprites)", tmp.Contains("<sprite name=\"cook\">"));
 	}

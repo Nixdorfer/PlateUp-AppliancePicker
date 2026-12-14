@@ -673,25 +673,27 @@ public partial class SelfTest
 			Vector3 door = placer.FrontDoor;
 			HashSet<(int x, int z)> reach = GameReachable(tm, PlacementPlanner.Key(door.x, door.z));
 			List<(int x, int z)> keys = spots.Select((SpawnPlacer.Spot s) => PlacementPlanner.Key(s.Position.x, s.Position.z)).ToList();
-			// Only letters inside the building must be reachable from the door; outside letters lie on the street.
-			List<(int x, int z)> unreachable = keys.Where(((int x, int z) k, int i) => spots[i].Kind != Placement.Outside && !reach.Contains(k) && !Neighbours(k).Any(reach.Contains)).ToList();
+			// Only letters inside the building must be reachable from the door; stacked / outside letters lie in front of it.
+			List<(int x, int z)> unreachable = keys.Where(((int x, int z) k, int i) => spots[i].Kind != Placement.Outside && spots[i].Kind != Placement.Stacked && !reach.Contains(k) && !Neighbours(k).Any(reach.Contains)).ToList();
 			Info("night shop " + tag + ": letter tiles " + string.Join(" ", spots.Select((SpawnPlacer.Spot s, int i) => keys[i].x + "," + keys[i].z + ":" + s.Kind).ToArray()));
 			// SpawnService's order: door / near the players (letters inside), then free reachable floor inside, and only
-			// then outside. Outside is right when the door is walled in (e.g. the run's starting parcels fill the tiles
-			// right behind the door on night 0): any tile left there would cut off the door, so the planner refuses it.
+			// then stacked at the door (or, without any stack tile, outside). Right when the door is walled in (e.g. the
+			// run's starting parcels fill the tiles right behind the door on night 0): any tile left inside would cut
+			// off the door, so the planner refuses it.
 			(int x, int z) doorKey = PlacementPlanner.Key(door.x, door.z);
 			int freeInside = reach.Count(((int x, int z) k) => k != doorKey && placer.IsInsideTile(new Vector3(k.x, 0f, k.z)) && tm.GetOccupant(new Vector3(k.x, 0f, k.z)) == default(Entity));
-			bool anyOutside = spots.Any((SpawnPlacer.Spot s) => s.Kind == Placement.Outside);
+			bool anyOutside = spots.Any((SpawnPlacer.Spot s) => s.Kind == Placement.Outside || s.Kind == Placement.Stacked);
 			bool walledIn = reach.Count < WalledInDoor;
 			if (anyOutside)
 			{
 				List<SpawnPlacer.Spot> again = placer.Plan(1, PlayerUpdatePatch.LocalPlayerPosition);
 				Info("night shop " + tag + ": outside letters; walkable from the door " + reach.Count + ", free inside tiles among them " + freeInside + ", free door tiles " + placer.FreeDoorTiles() + ", player at " + PlayerUpdatePatch.LocalPlayerPosition + ", plan again: " + string.Join(",", again.Select((SpawnPlacer.Spot s) => s.Kind.ToString()).ToArray()) + ", letters inside pref " + Preferences.Get<bool>(Pref.LettersSpawnInside));
 			}
-			int firstOutside = spots.FindIndex((SpawnPlacer.Spot s) => s.Kind == Placement.Outside);
-			bool ordered = firstOutside < 0 || spots.Skip(firstOutside).All((SpawnPlacer.Spot s) => s.Kind == Placement.Outside);
-			Check("night shop " + tag + ": letters at the door / inside first, outside only when the door is walled in", spots.Count > 0 && ordered && spots.All((SpawnPlacer.Spot s) => s.Kind == Placement.Door || s.Kind == Placement.Inside || s.Kind == Placement.Indoors || s.Kind == Placement.Outside) && (!anyOutside || walledIn), string.Join(",", spots.Select((SpawnPlacer.Spot s) => s.Kind.ToString()).Distinct().ToArray()) + (anyOutside ? (", walkable from the door " + reach.Count + ", free inside among them " + freeInside) : ""));
-			Check("night shop " + tag + ": one letter per tile", keys.Distinct().Count() == keys.Count);
+			int firstOutside = spots.FindIndex((SpawnPlacer.Spot s) => s.Kind == Placement.Outside || s.Kind == Placement.Stacked);
+			bool ordered = firstOutside < 0 || spots.Skip(firstOutside).All((SpawnPlacer.Spot s) => s.Kind == Placement.Outside || s.Kind == Placement.Stacked);
+			Check("night shop " + tag + ": letters at the door / inside first, stacked / outside only when the door is walled in", spots.Count > 0 && ordered && spots.All((SpawnPlacer.Spot s) => s.Kind == Placement.Door || s.Kind == Placement.Inside || s.Kind == Placement.Indoors || s.Kind == Placement.Outside || s.Kind == Placement.Stacked) && (!anyOutside || walledIn), string.Join(",", spots.Select((SpawnPlacer.Spot s) => s.Kind.ToString()).Distinct().ToArray()) + (anyOutside ? (", walkable from the door " + reach.Count + ", free inside among them " + freeInside) : ""));
+			List<(int x, int z)> single = keys.Where(((int x, int z) k, int i) => spots[i].Kind != Placement.Stacked && spots[i].Kind != Placement.Outside).ToList();
+			Check("night shop " + tag + ": one letter per tile (unless stacked)", single.Distinct().Count() == single.Count);
 			DoorCheck("night shop " + tag + ": every letter inside is reachable from the door", unreachable.Count == 0, string.Join(" ", unreachable.Select(((int x, int z) k) => k.ToString()).ToArray()), reach.Count);
 		}
 		yield return CaptureWorld("freebuy_" + tag + "_letters");
