@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using AppliancePicker.FreeBuy;
 using AppliancePicker.Logic;
 using Controllers;
 using HarmonyLib;
@@ -295,6 +296,11 @@ public class PickerRequestHandler : ViewSystemBase, IModSystem, IHandleStateUpda
 				Loadout = StartingLoadout.Local.Encode()
 			});
 		}
+		PickerResult nightShop = FreeBuyNet.TakeBroadcast();
+		if (nightShop != null)
+		{
+			Reply(nightShop);
+		}
 		int handled = 0;
 		while (_inbox.Count > 0 && handled++ < MaxPerFrame)
 		{
@@ -314,6 +320,11 @@ public class PickerRequestHandler : ViewSystemBase, IModSystem, IHandleStateUpda
 				{
 					result.Loadout = StartingLoadout.HostExecute(request);
 					result.HasLoadout = true;
+				}
+				else if (FreeBuyOps.IsOp(request.Op))
+				{
+					// The night shop: the reply carries the shared state (see FreeBuyNet).
+					result.Message = FreeBuyNet.HostExecute(request);
 				}
 				else
 				{

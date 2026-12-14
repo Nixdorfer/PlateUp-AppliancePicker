@@ -6,6 +6,8 @@ using System.Reflection;
 using HarmonyLib;
 using Kitchen;
 using KitchenData;
+using AppliancePicker.FreeBuy;
+using AppliancePicker.Logic;
 using AppliancePicker.Net;
 using PreferenceSystem;
 using PreferenceSystem.Menus;
@@ -53,6 +55,9 @@ public static class NativeMenu
 
 	private const string ViewModeKey = "pickerViewMode";
 
+	/// <summary>Night blueprints: FreeBuyRules.ModeRandom (vanilla) or ModeFreePurchase (the night shop).</summary>
+	private const string NightShopKey = "nightShopMode";
+
 	private const string ViewModeDefault = "Default";
 
 	private const string ViewModeAlphabetical = "Alphabetical";
@@ -76,6 +81,9 @@ public static class NativeMenu
 
 	public static bool SpawnAtOriginalPrice => _prefManager != null && _prefManager.Get<bool>("spawnAtOriginalPrice");
 
+	/// <summary>Where the night's blueprints come from (only the host's setting is used).</summary>
+	public static NightShopMode NightShop => (_prefManager != null) ? FreeBuyRules.ParseMode(_prefManager.Get<string>(NightShopKey)) : NightShopMode.Random;
+
 	public static void Build()
 	{
 		if (IsBuilt)
@@ -90,6 +98,14 @@ public static class NativeMenu
 			_textsLocale = Localisation.CurrentLocale;
 			_prefManager = new PreferenceSystemManager("dory.plateup.appliancepicker", L10n.T("Dory's Appliance Picker"));
 			Label(() => L10n.T("Dory's Appliance Picker"));
+			Label(() => FreeBuyText.T("Night blueprints"));
+			Info(() => FreeBuyText.T("Random: the game's random blueprints at the door every night.\nFree purchase: everyone shops in the night shop."));
+			Option(NightShopKey, FreeBuyRules.ModeRandom, new string[2] { FreeBuyRules.ModeRandom, FreeBuyRules.ModeFreePurchase }, () => new string[2]
+			{
+				FreeBuyText.T("Random"),
+				FreeBuyText.T("Free purchase")
+			});
+			_prefManager.AddSpacer();
 			Submenu(() => L10n.T("View Mode"), "AppliancePickerViewMode");
 			Option("pickerViewMode", "Default", new string[2] { "Default", "Alphabetical" }, () => new string[2]
 			{
@@ -408,6 +424,12 @@ public static class NativeMenu
 	internal static SpawnService.Outcome Spawn(PickerEntry entry)
 	{
 		return SpawnService.Spawn(entry, SpawnAtOriginalPrice, out var _);
+	}
+
+	/// <summary>Changes the night blueprints option (self-test; writes the preference like the menu does).</summary>
+	internal static void SetNightShop(NightShopMode mode)
+	{
+		_prefManager?.Set(NightShopKey, (mode == NightShopMode.FreePurchase) ? FreeBuyRules.ModeFreePurchase : FreeBuyRules.ModeRandom);
 	}
 
 	/// <summary>Changes the Free / Original Price option (same setting as in Dev Options).</summary>

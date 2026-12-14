@@ -1,0 +1,1061 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using AppliancePicker.Logic;
+using AppliancePicker.Net;
+using Kitchen;
+using KitchenData;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.UI;
+using Font = UnityEngine.Font;
+
+namespace AppliancePicker.FreeBuy;
+
+/// <summary>
+/// The night shop window (Unity UI, same look as the F6 picker). Left: a grid of tonight's blueprints with picture,
+/// name, letter price and "+"; right: the shared cart with − / + / × per blueprint, the total price (information only)
+/// and who is ready. Bottom: Cancel (close, not ready) and Ready (toggles). Opens by itself for every player when the
+/// night's session starts; while it is still open for the night it can be reopened from the F6 picker's sidebar.
+/// </summary>
+public class FreeBuyWindow : MonoBehaviour
+{
+	internal sealed class Cell
+	{
+		public int Id;
+
+		public FreeBuyItem Item;
+
+		public GameObject Root;
+
+		public RawImage Icon;
+
+		public Text Placeholder;
+
+		public Text Name;
+
+		public Text Price;
+
+		public GameObject Badge;
+
+		public Text BadgeText;
+
+		public Button Plus;
+
+		public bool Rendered;
+	}
+
+	internal sealed class CartRow
+	{
+		public int Id;
+
+		public GameObject Root;
+
+		public Text Name;
+
+		public Text Count;
+	}
+
+	private const float Width = 1160f;
+
+	private const float Height = 660f;
+
+	private const float CartX = 796f;
+
+	private const float CartWidth = 348f;
+
+	private static readonly Color Panel = new Color(0.1f, 0.08f, 0.2f, 0.98f);
+
+	private static readonly Color Dark = new Color(0.05f, 0.04f, 0.11f, 0.98f);
+
+	private static readonly Color Blueprint = new Color(0.12f, 0.3f, 0.58f, 1f);
+
+	private static readonly Color BlueprintPaper = new Color(0.17f, 0.38f, 0.7f, 1f);
+
+	private static readonly Color Lime = new Color(0.55f, 0.75f, 0.18f, 1f);
+
+	private static readonly Color Orange = new Color(0.86f, 0.5f, 0.16f, 1f);
+
+	private static readonly Color Gold = new Color(1f, 0.82f, 0.25f, 1f);
+
+	private static readonly Color Muted = new Color(1f, 1f, 1f, 0.35f);
+
+	private static readonly Color Teal = new Color(0.1f, 0.5f, 0.5f, 1f);
+
+	private static readonly Color Danger = new Color(0.55f, 0.16f, 0.2f, 1f);
+
+	private static readonly Color Grey = new Color(0.32f, 0.32f, 0.38f, 1f);
+
+	private static FreeBuyWindow _instance;
+
+	private Font _font;
+
+	private GameObject _root;
+
+	private Locale _builtForLocale;
+
+	private Text _title;
+
+	private InputField _search;
+
+	private ScrollRect _gridScroll;
+
+	private RectTransform _gridContent;
+
+	private RectTransform _cartContent;
+
+	private Text _cartTitle;
+
+	private Text _cartEmpty;
+
+	private Text _total;
+
+	private Text _readyInfo;
+
+	private Text _status;
+
+	private Text _gridEmpty;
+
+	private Button _readyButton;
+
+	private Image _readyBackground;
+
+	private Text _readyText;
+
+	private Button _clearButton;
+
+	private readonly List<Cell> _cells = new List<Cell>();
+
+	private readonly List<CartRow> _rows = new List<CartRow>();
+
+	private readonly Queue<Cell> _pictureQueue = new Queue<Cell>();
+
+	private string _catalogKey;
+
+	private string _cartKey;
+
+	private string _readyKey;
+
+	private int _autoShownSession;
+
+	private string _message = "";
+
+	private float _messageUntil;
+
+	private bool _savedCursorVisible;
+
+	private CursorLockMode _savedCursorLock;
+
+	private FreeBuyState _shown;
+
+	/// <summary>True while the night shop window is open (game input is blocked then, see InputBlocker).</summary>
+	public static bool IsOpen { get; private set; }
+
+	public static bool Exists => _instance != null;
+
+	internal static FreeBuyWindow Instance => _instance;
+
+	/// <summary>The window can be (re)opened now: a session is open tonight, or one can be started.</summary>
+	public static bool CanReopen
+	{
+		get
+		{
+			FreeBuyState state = FreeBuyNet.State;
+			return state != null && ((state.Open && !state.Done) || state.CanStart);
+		}
+	}
+
+	public static FreeBuyWindow EnsureInstance()
+	{
+		if (_instance == null)
+		{
+			GameObject gameObject = new GameObject("DorysAppliancePickerNightShop");
+			UnityEngine.Object.DontDestroyOnLoad(gameObject);
+			_instance = gameObject.AddComponent<FreeBuyWindow>();
+		}
+		return _instance;
+	}
+
+	/// <summary>The sidebar's "Night shop" entry: shows tonight's session, or asks the host to open one.</summary>
+	public static void OpenFromSidebar()
+	{
+		FreeBuyState state = FreeBuyNet.State;
+		if (state == null)
+		{
+			return;
+		}
+		FreeBuyWindow window = EnsureInstance();
+		if (!state.Open && state.CanStart)
+		{
+			FreeBuyNet.Send(FreeBuyOps.Open);
+			window._autoShownSession = 0;
+			window._openWhenStarted = true;
+			return;
+		}
+		window.Open();
+	}
+
+	private bool _openWhenStarted;
+
+	private void Awake()
+	{
+		if (_instance == null)
+		{
+			_instance = this;
+		}
+	}
+
+	private void OnDestroy()
+	{
+		if (_instance == this)
+		{
+			_instance = null;
+			IsOpen = false;
+		}
+	}
+
+	private void Update()
+	{
+		try
+		{
+			FreeBuyState state = FreeBuyNet.State;
+			if (state != null && state.Open && !state.Done && state.Session != 0 && state.Session != _autoShownSession && (!state.Blocked || _openWhenStarted))
+			{
+				_autoShownSession = state.Session;
+				_openWhenStarted = false;
+				Open();
+			}
+			if (!IsOpen)
+			{
+				return;
+			}
+			if (state == null || !state.Open || state.Done)
+			{
+				Close();
+				return;
+			}
+			if (Input.GetKeyDown(KeyCode.Escape))
+			{
+				Cancel();
+				return;
+			}
+			if (_builtForLocale != Localisation.CurrentLocale)
+			{
+				Rebuild();
+			}
+			Cursor.visible = true;
+			Cursor.lockState = CursorLockMode.None;
+			Show(state);
+			RenderPictures();
+		}
+		catch (Exception ex)
+		{
+			UnityEngine.Debug.LogError("[Dory's Appliance Picker] Night shop window: " + ex);
+		}
+	}
+
+	private void Open()
+	{
+		if (!IsOpen)
+		{
+			_savedCursorVisible = Cursor.visible;
+			_savedCursorLock = Cursor.lockState;
+		}
+		ApplianceRegistry.EnsureCurrent();
+		EnsureBuilt();
+		EnsureEventSystem();
+		IsOpen = true;
+		_root.SetActive(value: true);
+		_shown = null;
+		Show(FreeBuyNet.State);
+	}
+
+	private void Close()
+	{
+		if (!IsOpen)
+		{
+			return;
+		}
+		IsOpen = false;
+		InputBlocker.NotifyClosed();
+		if (_root != null)
+		{
+			GameObject selected = EventSystem.current?.currentSelectedGameObject;
+			if (selected != null && selected.transform.IsChildOf(_root.transform))
+			{
+				EventSystem.current.SetSelectedGameObject(null);
+			}
+			_root.SetActive(value: false);
+		}
+		Cursor.visible = _savedCursorVisible;
+		Cursor.lockState = _savedCursorLock;
+	}
+
+	/// <summary>Closes this player's window without spawning; the player is no longer ready. The others keep shopping.</summary>
+	private void Cancel()
+	{
+		FreeBuyState state = FreeBuyNet.State;
+		if (state != null && state.IsReady(FreeBuyNet.LocalMachine))
+		{
+			FreeBuyNet.SetReady(ready: false);
+		}
+		Close();
+	}
+
+	private void EnsureBuilt()
+	{
+		if (_root != null && _builtForLocale != Localisation.CurrentLocale)
+		{
+			DestroyWindow();
+		}
+		if (_root == null)
+		{
+			BuildWindow();
+		}
+	}
+
+	private void Rebuild()
+	{
+		string query = (_search != null) ? _search.text : "";
+		DestroyWindow();
+		EnsureBuilt();
+		_root.SetActive(value: true);
+		_search.text = query;
+		_shown = null;
+	}
+
+	private void DestroyWindow()
+	{
+		if (_root != null)
+		{
+			UnityEngine.Object.Destroy(_root);
+		}
+		_root = null;
+		_cells.Clear();
+		_rows.Clear();
+		_pictureQueue.Clear();
+		_catalogKey = null;
+		_cartKey = null;
+		_readyKey = null;
+	}
+
+	private static void EnsureEventSystem()
+	{
+		if (EventSystem.current == null)
+		{
+			GameObject gameObject = new GameObject("DorysAppliancePickerEvents", typeof(EventSystem), typeof(StandaloneInputModule));
+			gameObject.GetComponent<EventSystem>().sendNavigationEvents = false;
+			UnityEngine.Object.DontDestroyOnLoad(gameObject);
+		}
+	}
+
+	// ---------------------------------------------------------------- build
+
+	private void BuildWindow()
+	{
+		_builtForLocale = Localisation.CurrentLocale;
+		if (_font == null)
+		{
+			_font = ApplianceGUI.LoadFont();
+		}
+		_root = new GameObject("DorysAppliancePickerNightShopWindow", typeof(RectTransform), typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
+		UnityEngine.Object.DontDestroyOnLoad(_root);
+		Canvas canvas = _root.GetComponent<Canvas>();
+		canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+		canvas.sortingOrder = 32010;
+		CanvasScaler scaler = _root.GetComponent<CanvasScaler>();
+		scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+		scaler.referenceResolution = new Vector2(1280f, 720f);
+		scaler.matchWidthOrHeight = 0.5f;
+		RectTransform shade = Box(_root.transform, "Shade", new Color(0f, 0f, 0f, 0.55f)).GetComponent<RectTransform>();
+		shade.anchorMin = Vector2.zero;
+		shade.anchorMax = Vector2.one;
+		shade.offsetMin = Vector2.zero;
+		shade.offsetMax = Vector2.zero;
+		GameObject window = Box(_root.transform, "Window", Panel);
+		RectTransform windowRect = window.GetComponent<RectTransform>();
+		windowRect.anchorMin = windowRect.anchorMax = new Vector2(0.5f, 0.5f);
+		windowRect.pivot = new Vector2(0.5f, 0.5f);
+		windowRect.sizeDelta = new Vector2(Width, Height);
+		windowRect.anchoredPosition = Vector2.zero;
+		Transform w = window.transform;
+		Place(Box(w, "Header", Dark), 0f, 0f, Width, 64f);
+		_title = MakeText(w, "Title", 20f, 10f, 330f, 44f, 22, TextAnchor.MiddleLeft);
+		_title.color = Gold;
+		_title.resizeTextForBestFit = true;
+		_title.resizeTextMinSize = 14;
+		_title.resizeTextMaxSize = 22;
+		_search = MakeSearchField(w, 364f, 10f, 420f, 44f);
+		_search.onValueChanged.AddListener(delegate
+		{
+			ApplyFilter(resetScroll: true);
+		});
+		Text closeText;
+		Button close = MakeButton(w, "Close", Width - 60f, 10f, 44f, 44f, Danger, out closeText, 24);
+		closeText.text = "×";
+		close.onClick.AddListener(Cancel);
+		Place(Box(w, "HeaderLine", Orange), 0f, 64f, Width, 3f);
+		_gridScroll = MakeScroll(w, "Grid", 16f, 78f, 768f, 512f, out _gridContent);
+		_gridScroll.GetComponent<Image>().color = new Color(0.07f, 0.06f, 0.15f, 1f);
+		GridLayoutGroup grid = _gridContent.gameObject.AddComponent<GridLayoutGroup>();
+		grid.cellSize = new Vector2(140f, 196f);
+		grid.spacing = new Vector2(8f, 8f);
+		grid.padding = new RectOffset(10, 10, 10, 10);
+		grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
+		grid.constraintCount = 5;
+		_gridContent.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+		_gridEmpty = MakeText(w, "GridEmpty", 60f, 260f, 680f, 120f, 18, TextAnchor.MiddleCenter);
+		_gridEmpty.color = new Color(1f, 1f, 1f, 0.7f);
+		_gridEmpty.gameObject.SetActive(value: false);
+		// Cart.
+		Transform cart = Place(Box(w, "Cart", Dark), CartX, 78f, CartWidth, 512f).transform;
+		_cartTitle = MakeText(cart, "Title", 12f, 6f, 226f, 32f, 18, TextAnchor.MiddleLeft);
+		_cartTitle.color = Gold;
+		_cartTitle.resizeTextForBestFit = true;
+		_cartTitle.resizeTextMinSize = 12;
+		_cartTitle.resizeTextMaxSize = 18;
+		Text clearText;
+		_clearButton = MakeButton(cart, "Clear", CartWidth - 104f, 6f, 92f, 30f, Danger, out clearText, 14);
+		clearText.text = FreeBuyText.T("Empty cart");
+		clearText.resizeTextForBestFit = true;
+		clearText.resizeTextMinSize = 10;
+		clearText.resizeTextMaxSize = 14;
+		_clearButton.onClick.AddListener(delegate
+		{
+			FreeBuyNet.Send(FreeBuyOps.Clear);
+		});
+		ScrollRect cartScroll = MakeScroll(cart, "Items", 6f, 42f, CartWidth - 12f, 300f, out _cartContent);
+		cartScroll.GetComponent<Image>().color = new Color(0.08f, 0.07f, 0.17f, 1f);
+		VerticalLayoutGroup list = _cartContent.gameObject.AddComponent<VerticalLayoutGroup>();
+		list.spacing = 4f;
+		list.padding = new RectOffset(4, 4, 4, 4);
+		list.childControlHeight = true;
+		list.childControlWidth = true;
+		list.childForceExpandHeight = false;
+		list.childForceExpandWidth = true;
+		_cartContent.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+		_cartEmpty = MakeText(cart, "Empty", 20f, 110f, CartWidth - 40f, 160f, 16, TextAnchor.MiddleCenter);
+		_cartEmpty.color = new Color(1f, 1f, 1f, 0.65f);
+		_cartEmpty.text = FreeBuyText.T("Your cart is empty. Click + on a blueprint, click again for more copies.");
+		_total = MakeText(cart, "Total", 12f, 348f, CartWidth - 24f, 30f, 17, TextAnchor.MiddleLeft);
+		_total.color = Gold;
+		_total.resizeTextForBestFit = true;
+		_total.resizeTextMinSize = 11;
+		_total.resizeTextMaxSize = 17;
+		_readyInfo = MakeText(cart, "ReadyInfo", 12f, 380f, CartWidth - 24f, 124f, 15, TextAnchor.UpperLeft);
+		_readyInfo.resizeTextForBestFit = true;
+		_readyInfo.resizeTextMinSize = 10;
+		_readyInfo.resizeTextMaxSize = 15;
+		// Bottom bar.
+		_status = MakeText(w, "Status", 20f, 598f, 760f, 56f, 15, TextAnchor.MiddleLeft);
+		_status.color = new Color(1f, 1f, 1f, 0.85f);
+		_status.resizeTextForBestFit = true;
+		_status.resizeTextMinSize = 10;
+		_status.resizeTextMaxSize = 15;
+		Text cancelText;
+		Button cancel = MakeButton(w, "Cancel", CartX, 604f, 120f, 44f, Grey, out cancelText, 18);
+		cancelText.text = FreeBuyText.T("Cancel");
+		cancelText.resizeTextForBestFit = true;
+		cancelText.resizeTextMinSize = 11;
+		cancelText.resizeTextMaxSize = 18;
+		cancel.onClick.AddListener(Cancel);
+		_readyButton = MakeButton(w, "Ready", CartX + 128f, 604f, CartWidth - 128f, 44f, Teal, out _readyText, 19);
+		_readyText.resizeTextForBestFit = true;
+		_readyText.resizeTextMinSize = 11;
+		_readyText.resizeTextMaxSize = 19;
+		_readyBackground = _readyButton.GetComponent<Image>();
+		_readyButton.onClick.AddListener(ToggleReady);
+		_root.SetActive(value: false);
+	}
+
+	private void ToggleReady()
+	{
+		FreeBuyState state = FreeBuyNet.State;
+		if (state == null || state.Blocked)
+		{
+			return;
+		}
+		if (!FreeBuyNet.SetReady(!state.IsReady(FreeBuyNet.LocalMachine)))
+		{
+			ShowMessage(FreeBuyText.T("The host doesn't run the same version of this mod."));
+		}
+	}
+
+	private void ShowMessage(string text)
+	{
+		_message = text;
+		_messageUntil = Time.unscaledTime + 4f;
+	}
+
+	// ---------------------------------------------------------------- show the state
+
+	private void Show(FreeBuyState state)
+	{
+		if (state == null || _root == null)
+		{
+			return;
+		}
+		bool fresh = _shown != state;
+		_shown = state;
+		if (fresh)
+		{
+			_title.text = FreeBuyText.F("Night shop · day {0}", state.Day);
+			string catalogKey = string.Join(",", state.Catalog.Select((int id) => id.ToString()).ToArray()) + "|" + string.Join(",", state.Prices.Select((int p) => p.ToString()).ToArray()) + "|" + state.RandomPrices;
+			if (catalogKey != _catalogKey)
+			{
+				_catalogKey = catalogKey;
+				BuildCells(state);
+			}
+			string cartKey = string.Join(",", state.Cart.Select((KeyValuePair<int, int> p) => p.Key + ":" + p.Value).ToArray());
+			if (cartKey != _cartKey)
+			{
+				_cartKey = cartKey;
+				BuildCart(state);
+				foreach (Cell cell in _cells)
+				{
+					int count = state.CartCount(cell.Id);
+					cell.Badge.SetActive(count > 0);
+					cell.BadgeText.text = "×" + count;
+				}
+			}
+			_cartTitle.text = FreeBuyText.F("Cart · {0} blueprints", state.CartTotal);
+			_clearButton.gameObject.SetActive(state.CartTotal > 0);
+			_cartEmpty.gameObject.SetActive(state.CartTotal == 0);
+			_total.text = state.RandomPrices ? FreeBuyText.F("Total price: {0} (random prices tonight)", PriceText(state.TotalPrice)) : FreeBuyText.F("Total price: {0}", PriceText(state.TotalPrice));
+		}
+		string readyKey = string.Join(",", state.Present.Select((int m) => m.ToString()).ToArray()) + "|" + string.Join(",", state.Ready.Select((int m) => m.ToString()).ToArray()) + "|" + state.Blocked + "|" + Localisation.CurrentLocale;
+		if (fresh || readyKey != _readyKey)
+		{
+			_readyKey = readyKey;
+			bool me = state.IsReady(FreeBuyNet.LocalMachine);
+			string counts = state.ReadyCount + "/" + state.Present.Count;
+			_readyText.text = me ? FreeBuyText.F("★ Ready {0}", counts) : FreeBuyText.F("Ready {0}", counts);
+			_readyBackground.color = state.Blocked ? Grey : (me ? Lime : Teal);
+			_readyButton.interactable = !state.Blocked;
+			_readyInfo.text = ReadyText(state);
+		}
+		string status = (Time.unscaledTime < _messageUntil) ? _message : (state.Blocked ? FreeBuyText.T("Waiting for the game's popup / card choice…") : FreeBuyText.T("Adding to the cart and Ready are free. The letters arrive at the door; each blueprint is then bought at its price, as usual."));
+		if (_status.text != status)
+		{
+			_status.text = status;
+		}
+	}
+
+	private static string PriceText(int price)
+	{
+		return ApplianceDetails.FormatPrice(price);
+	}
+
+	/// <summary>"Ready: A, B" / "Waiting for: C" with the players' names (machines without a known name: "Player").</summary>
+	internal static string ReadyText(FreeBuyState state)
+	{
+		List<string> ready = new List<string>();
+		List<string> waiting = new List<string>();
+		foreach (int machine in state.Present)
+		{
+			(state.IsReady(machine) ? ready : waiting).Add(MachineName(machine));
+		}
+		string text = FreeBuyText.F("Ready: {0}", (ready.Count > 0) ? string.Join(", ", ready.ToArray()) : "–");
+		if (waiting.Count > 0)
+		{
+			text = text + "\n" + FreeBuyText.F("Waiting for: {0}", string.Join(", ", waiting.ToArray()));
+		}
+		text = text + "\n" + FreeBuyText.T("The letters spawn when everyone is ready. Changing the cart clears every ready.");
+		return text;
+	}
+
+	private static string MachineName(int machine)
+	{
+		try
+		{
+			List<string> names = (Players.Main?.All() ?? new List<PlayerInfo>()).Where((PlayerInfo p) => p.Identifier.Value == machine).Select((PlayerInfo p) => p.Username).Where((string n) => !string.IsNullOrWhiteSpace(n)).Distinct().ToList();
+			if (names.Count > 0)
+			{
+				return string.Join(" & ", names.ToArray());
+			}
+		}
+		catch (Exception)
+		{
+		}
+		return FreeBuyText.T("Player");
+	}
+
+	private void BuildCells(FreeBuyState state)
+	{
+		foreach (Cell cell in _cells)
+		{
+			UnityEngine.Object.Destroy(cell.Root);
+		}
+		_cells.Clear();
+		_pictureQueue.Clear();
+		for (int i = 0; i < state.Catalog.Count; i++)
+		{
+			int id = state.Catalog[i];
+			FreeBuyItem item = FreeBuyShop.Describe(id, 1f);
+			if (item == null)
+			{
+				continue;
+			}
+			item.Price = (i < state.Prices.Count) ? state.Prices[i] : item.BasePrice;
+			_cells.Add(MakeCell(item, state.RandomPrices));
+		}
+		_gridEmpty.text = FreeBuyText.T(state.Blocked ? "Waiting for the game's popup / card choice…" : "No blueprint can be bought tonight.");
+		ApplyFilter(resetScroll: true);
+	}
+
+	private Cell MakeCell(FreeBuyItem item, bool randomPrices)
+	{
+		GameObject gameObject = Box(_gridContent, "Item " + item.Id, Blueprint);
+		Button button = gameObject.AddComponent<Button>();
+		ColorBlock colors = button.colors;
+		colors.highlightedColor = new Color(1.25f, 1.25f, 1.25f, 1f);
+		colors.pressedColor = new Color(0.8f, 0.8f, 0.8f, 1f);
+		button.colors = colors;
+		Place(Box(gameObject.transform, "Paper", BlueprintPaper), 10f, 8f, 120f, 112f).GetComponent<Image>().raycastTarget = false;
+		GameObject iconObject = new GameObject("Picture", typeof(RectTransform), typeof(RawImage));
+		iconObject.transform.SetParent(gameObject.transform, worldPositionStays: false);
+		Place(iconObject, 14f, 10f, 112f, 108f);
+		RawImage icon = iconObject.GetComponent<RawImage>();
+		icon.raycastTarget = false;
+		icon.color = new Color(1f, 1f, 1f, 0f);
+		Text placeholder = MakeText(gameObject.transform, "Loading", 10f, 8f, 120f, 112f, 14, TextAnchor.MiddleCenter);
+		placeholder.text = "…";
+		placeholder.color = Muted;
+		Text name = MakeText(gameObject.transform, "Name", 4f, 122f, 132f, 40f, 15, TextAnchor.MiddleCenter);
+		name.text = item.Name;
+		name.resizeTextForBestFit = true;
+		name.resizeTextMinSize = 10;
+		name.resizeTextMaxSize = 15;
+		GameObject priceTag = Place(Box(gameObject.transform, "PriceTag", new Color(0.05f, 0.04f, 0.11f, 0.85f)), 4f, 4f, 64f, 24f);
+		priceTag.GetComponent<Image>().raycastTarget = false;
+		Text price = MakeText(priceTag.transform, "Price", 0f, 0f, 64f, 24f, 14, TextAnchor.MiddleCenter);
+		price.color = Gold;
+		price.resizeTextForBestFit = true;
+		price.resizeTextMinSize = 9;
+		price.resizeTextMaxSize = 14;
+		price.text = PriceText(item.Price) + (randomPrices ? "?" : "");
+		GameObject badge = Place(Box(gameObject.transform, "CartBadge", new Color(0.05f, 0.04f, 0.11f, 0.85f)), 86f, 4f, 50f, 24f);
+		badge.GetComponent<Image>().raycastTarget = false;
+		Text badgeText = MakeText(badge.transform, "Count", 0f, 0f, 50f, 24f, 15, TextAnchor.MiddleCenter);
+		badgeText.color = new Color(0.7f, 0.95f, 0.35f, 1f);
+		badge.SetActive(value: false);
+		Text plusText;
+		Button plus = MakeButton(gameObject.transform, "Add", 4f, 166f, 132f, 26f, Teal, out plusText, 14);
+		plusText.text = FreeBuyText.T("+ Add to cart");
+		plusText.resizeTextForBestFit = true;
+		plusText.resizeTextMinSize = 9;
+		plusText.resizeTextMaxSize = 14;
+		Cell cell = new Cell
+		{
+			Id = item.Id,
+			Item = item,
+			Root = gameObject,
+			Icon = icon,
+			Placeholder = placeholder,
+			Name = name,
+			Price = price,
+			Badge = badge,
+			BadgeText = badgeText,
+			Plus = plus
+		};
+		plus.onClick.AddListener(delegate
+		{
+			AddToCart(cell.Id);
+		});
+		button.onClick.AddListener(delegate
+		{
+			AddToCart(cell.Id);
+		});
+		return cell;
+	}
+
+	private void AddToCart(int id)
+	{
+		FreeBuyState state = FreeBuyNet.State;
+		if (state != null && (state.CartTotal >= FreeBuyCart.MaxTotal || state.CartCount(id) >= FreeBuyCart.MaxPerItem))
+		{
+			ShowMessage(FreeBuyText.F("The cart is full ({0} at most, {1} of each)", FreeBuyCart.MaxTotal, FreeBuyCart.MaxPerItem));
+			return;
+		}
+		if (!FreeBuyNet.Send(FreeBuyOps.Add, id, 1))
+		{
+			ShowMessage(FreeBuyText.T("The host doesn't run the same version of this mod."));
+		}
+	}
+
+	private void BuildCart(FreeBuyState state)
+	{
+		foreach (CartRow row in _rows)
+		{
+			UnityEngine.Object.Destroy(row.Root);
+		}
+		_rows.Clear();
+		foreach (KeyValuePair<int, int> item in state.Cart)
+		{
+			_rows.Add(MakeRow(item.Key, item.Value, state));
+		}
+	}
+
+	private CartRow MakeRow(int id, int count, FreeBuyState state)
+	{
+		GameObject gameObject = Box(_cartContent, "Row " + id, Blueprint);
+		gameObject.AddComponent<LayoutElement>().preferredHeight = 36f;
+		Cell cell = _cells.FirstOrDefault((Cell c) => c.Id == id);
+		string name = cell?.Item.Name ?? FreeBuyShop.Describe(id, 1f)?.Name ?? id.ToString();
+		Text nameText = MakeText(gameObject.transform, "Name", 8f, 0f, 150f, 36f, 14, TextAnchor.MiddleLeft);
+		nameText.text = name;
+		nameText.resizeTextForBestFit = true;
+		nameText.resizeTextMinSize = 9;
+		nameText.resizeTextMaxSize = 14;
+		Text countText = MakeText(gameObject.transform, "Count", 158f, 0f, 46f, 36f, 15, TextAnchor.MiddleCenter);
+		countText.text = "×" + count;
+		countText.color = Gold;
+		Text minusText;
+		Button minus = MakeButton(gameObject.transform, "Minus", 206f, 4f, 34f, 28f, Teal, out minusText, 16);
+		minusText.text = "−";
+		Text plusText;
+		Button plus = MakeButton(gameObject.transform, "Plus", 243f, 4f, 34f, 28f, Teal, out plusText, 16);
+		plusText.text = "+";
+		Text removeText;
+		Button remove = MakeButton(gameObject.transform, "Remove", 280f, 4f, 34f, 28f, Danger, out removeText, 15);
+		removeText.text = "×";
+		minus.onClick.AddListener(delegate
+		{
+			FreeBuyNet.Send(FreeBuyOps.Decrement, id);
+		});
+		plus.onClick.AddListener(delegate
+		{
+			AddToCart(id);
+		});
+		remove.onClick.AddListener(delegate
+		{
+			FreeBuyNet.Send(FreeBuyOps.Remove, id);
+		});
+		return new CartRow
+		{
+			Id = id,
+			Root = gameObject,
+			Name = nameText,
+			Count = countText
+		};
+	}
+
+	private void ApplyFilter(bool resetScroll)
+	{
+		if (_search == null)
+		{
+			return;
+		}
+		string query = _search.text.Trim();
+		int visible = 0;
+		_pictureQueue.Clear();
+		foreach (Cell cell in _cells)
+		{
+			bool show = query.Length == 0 || (cell.Item.Entry != null ? ApplianceRegistry.MatchesSearch(cell.Item.Entry, query) : cell.Item.Name.IndexOf(query, StringComparison.CurrentCultureIgnoreCase) >= 0);
+			cell.Root.SetActive(show);
+			if (show)
+			{
+				visible++;
+				if (!cell.Rendered)
+				{
+					_pictureQueue.Enqueue(cell);
+				}
+			}
+		}
+		foreach (Cell cell in _cells)
+		{
+			if (!cell.Rendered && !cell.Root.activeSelf)
+			{
+				_pictureQueue.Enqueue(cell);
+			}
+		}
+		_gridEmpty.gameObject.SetActive(visible == 0);
+		if (visible == 0 && _cells.Count > 0)
+		{
+			_gridEmpty.text = FreeBuyText.F("{0} results for \"{1}\"", 0, query);
+		}
+		if (resetScroll)
+		{
+			Canvas.ForceUpdateCanvases();
+			_gridScroll.verticalNormalizedPosition = 1f;
+		}
+	}
+
+	/// <summary>Renders blueprint pictures a few at a time (about 8 ms per frame).</summary>
+	private void RenderPictures()
+	{
+		Stopwatch stopwatch = Stopwatch.StartNew();
+		while (_pictureQueue.Count > 0 && stopwatch.ElapsedMilliseconds < 8)
+		{
+			Cell cell = _pictureQueue.Dequeue();
+			if (cell.Rendered || cell.Root == null)
+			{
+				continue;
+			}
+			cell.Rendered = true;
+			try
+			{
+				GameObject prefab = cell.Item.Appliance?.Prefab;
+				Texture2D picture = (prefab != null) ? PrefabSnapshot.GetApplianceSnapshot(prefab) : null;
+				if (picture != null)
+				{
+					cell.Icon.texture = picture;
+					cell.Icon.color = Color.white;
+					cell.Placeholder.text = "";
+				}
+				else
+				{
+					cell.Placeholder.text = L10n.T("No preview");
+				}
+			}
+			catch (Exception ex)
+			{
+				cell.Placeholder.text = L10n.T("No preview");
+				UnityEngine.Debug.LogWarning("[Dory's Appliance Picker] No picture for " + cell.Item.Name + ": " + ex.Message);
+			}
+		}
+	}
+
+	// ---------------------------------------------------------------- the picker's sidebar entry
+
+	/// <summary>Adds the "Night shop" entry on top of the F6 picker's sidebar; it shows itself while the shop can be opened.</summary>
+	/// <summary>Self-test: the sidebar entry's label.</summary>
+	internal static Text SidebarLabel;
+
+	internal static void AddSidebarEntry(RectTransform sidebar, Font font, Action closePicker)
+	{
+		GameObject entry = Box(sidebar, "NightShop", Orange);
+		entry.AddComponent<LayoutElement>().preferredHeight = 40f;
+		entry.transform.SetAsFirstSibling();
+		Button button = entry.AddComponent<Button>();
+		ColorBlock colors = button.colors;
+		colors.highlightedColor = new Color(1.2f, 1.2f, 1.2f, 1f);
+		button.colors = colors;
+		GameObject labelObject = new GameObject("Label", typeof(RectTransform), typeof(Text));
+		labelObject.transform.SetParent(entry.transform, worldPositionStays: false);
+		Place(labelObject, 10f, 0f, 176f, 40f);
+		Text label = labelObject.GetComponent<Text>();
+		label.font = font;
+		label.fontSize = 16;
+		label.alignment = TextAnchor.MiddleLeft;
+		label.color = Color.white;
+		label.raycastTarget = false;
+		label.horizontalOverflow = HorizontalWrapMode.Wrap;
+		label.verticalOverflow = VerticalWrapMode.Truncate;
+		label.lineSpacing = 0.9f;
+		button.onClick.AddListener(delegate
+		{
+			closePicker?.Invoke();
+			OpenFromSidebar();
+		});
+		SidebarHook hook = sidebar.gameObject.AddComponent<SidebarHook>();
+		hook.Entry = entry;
+		hook.Label = label;
+		SidebarLabel = label;
+		hook.Refresh();
+	}
+
+	/// <summary>Largest font size from max down to min at which the text fits on one line (wraps only below min).</summary>
+	internal static void FitOneLine(Text text, int max, int min)
+	{
+		float width = text.rectTransform.rect.width;
+		text.fontSize = max;
+		while (text.fontSize > min && text.preferredWidth > width)
+		{
+			text.fontSize--;
+		}
+	}
+
+	/// <summary>Lives on the (always active) sidebar list and shows / hides the entry.</summary>
+	internal sealed class SidebarHook : MonoBehaviour
+	{
+		public GameObject Entry;
+
+		public Text Label;
+
+		private void Update()
+		{
+			Refresh();
+		}
+
+		public void Refresh()
+		{
+			if (Entry == null)
+			{
+				return;
+			}
+			bool show = CanReopen;
+			if (Entry.activeSelf != show)
+			{
+				Entry.SetActive(show);
+			}
+			if (show)
+			{
+				FreeBuyState state = FreeBuyNet.State;
+				string text = (state != null && state.Open) ? FreeBuyText.F("Night shop · {0}/{1} ready", state.ReadyCount, state.Present.Count) : FreeBuyText.T("Open the night shop");
+				if (Label.text != text)
+				{
+					Label.text = text;
+					FitOneLine(Label, 16, 11);
+				}
+			}
+		}
+	}
+
+	// ---------------------------------------------------------------- self-test hooks
+
+	internal GameObject RootObject => _root;
+
+	internal IReadOnlyList<Cell> Cells => _cells;
+
+	internal IReadOnlyList<CartRow> Rows => _rows;
+
+	internal string ReadyLabel => (_readyText != null) ? _readyText.text : "";
+
+	internal string ReadyInfo => (_readyInfo != null) ? _readyInfo.text : "";
+
+	internal string TitleText => (_title != null) ? _title.text : "";
+
+	internal string TotalText => (_total != null) ? _total.text : "";
+
+	internal int PendingPictures => _pictureQueue.Count;
+
+	internal void TestOpen()
+	{
+		Open();
+	}
+
+	internal void TestClose()
+	{
+		Close();
+	}
+
+	internal void TestCancel()
+	{
+		Cancel();
+	}
+
+	internal void TestToggleReady()
+	{
+		ToggleReady();
+	}
+
+	internal void TestSearch(string text)
+	{
+		_search.text = text;
+		ApplyFilter(resetScroll: true);
+	}
+
+	/// <summary>Clicks a cell's "+" (as a player would).</summary>
+	internal void TestClickAdd(int id)
+	{
+		_cells.FirstOrDefault((Cell c) => c.Id == id)?.Plus.onClick.Invoke();
+	}
+
+	internal void TestRenderPictures()
+	{
+		Stopwatch stopwatch = Stopwatch.StartNew();
+		while (_pictureQueue.Count > 0 && stopwatch.ElapsedMilliseconds < 4000)
+		{
+			RenderPictures();
+		}
+	}
+
+	internal void TestRefresh()
+	{
+		_shown = null;
+		Show(FreeBuyNet.State);
+	}
+
+	// ---------------------------------------------------------------- UI helpers (same look as ApplianceGUI)
+
+	private static GameObject Box(Transform parent, string name, Color colour)
+	{
+		GameObject gameObject = new GameObject(name, typeof(RectTransform), typeof(Image));
+		gameObject.transform.SetParent(parent, worldPositionStays: false);
+		gameObject.GetComponent<Image>().color = colour;
+		return gameObject;
+	}
+
+	private static GameObject Place(GameObject gameObject, float x, float y, float width, float height)
+	{
+		RectTransform rect = gameObject.GetComponent<RectTransform>();
+		rect.anchorMin = rect.anchorMax = new Vector2(0f, 1f);
+		rect.pivot = new Vector2(0f, 1f);
+		rect.anchoredPosition = new Vector2(x, 0f - y);
+		rect.sizeDelta = new Vector2(width, height);
+		return gameObject;
+	}
+
+	private Text MakeText(Transform parent, string name, float x, float y, float width, float height, int size, TextAnchor anchor)
+	{
+		GameObject gameObject = new GameObject(name, typeof(RectTransform), typeof(Text));
+		gameObject.transform.SetParent(parent, worldPositionStays: false);
+		Place(gameObject, x, y, width, height);
+		Text text = gameObject.GetComponent<Text>();
+		text.font = _font;
+		text.fontSize = size;
+		text.alignment = anchor;
+		text.color = Color.white;
+		text.horizontalOverflow = HorizontalWrapMode.Wrap;
+		text.verticalOverflow = VerticalWrapMode.Truncate;
+		text.raycastTarget = false;
+		return text;
+	}
+
+	private Button MakeButton(Transform parent, string name, float x, float y, float width, float height, Color colour, out Text label, int size)
+	{
+		GameObject gameObject = Place(Box(parent, name, colour), x, y, width, height);
+		Button button = gameObject.AddComponent<Button>();
+		ColorBlock colors = button.colors;
+		colors.highlightedColor = new Color(1.2f, 1.2f, 1.2f, 1f);
+		colors.disabledColor = new Color(0.6f, 0.6f, 0.6f, 0.8f);
+		button.colors = colors;
+		label = MakeText(gameObject.transform, "Label", 0f, 0f, width, height, size, TextAnchor.MiddleCenter);
+		return button;
+	}
+
+	private InputField MakeSearchField(Transform parent, float x, float y, float width, float height)
+	{
+		GameObject gameObject = Place(Box(parent, "Search", new Color(1f, 1f, 1f, 0.95f)), x, y, width, height);
+		Text text = MakeText(gameObject.transform, "Text", 14f, 0f, width - 28f, height, 19, TextAnchor.MiddleLeft);
+		text.color = new Color(0.08f, 0.07f, 0.16f, 1f);
+		text.supportRichText = false;
+		text.horizontalOverflow = HorizontalWrapMode.Overflow;
+		Text placeholder = MakeText(gameObject.transform, "Placeholder", 14f, 0f, width - 28f, height, 17, TextAnchor.MiddleLeft);
+		placeholder.text = FreeBuyText.T("Search blueprints…");
+		placeholder.color = new Color(0.3f, 0.3f, 0.4f, 0.75f);
+		placeholder.fontStyle = FontStyle.Italic;
+		InputField field = gameObject.AddComponent<InputField>();
+		field.textComponent = text;
+		field.placeholder = placeholder;
+		field.lineType = InputField.LineType.SingleLine;
+		field.caretColor = text.color;
+		field.caretWidth = 2;
+		field.customCaretColor = true;
+		return field;
+	}
+
+	private static ScrollRect MakeScroll(Transform parent, string name, float x, float y, float width, float height, out RectTransform content)
+	{
+		GameObject gameObject = Place(Box(parent, name, Color.clear), x, y, width, height);
+		gameObject.AddComponent<RectMask2D>();
+		ScrollRect scroll = gameObject.AddComponent<ScrollRect>();
+		GameObject contentObject = new GameObject("Content", typeof(RectTransform));
+		contentObject.transform.SetParent(gameObject.transform, worldPositionStays: false);
+		content = contentObject.GetComponent<RectTransform>();
+		content.anchorMin = new Vector2(0f, 1f);
+		content.anchorMax = new Vector2(1f, 1f);
+		content.pivot = new Vector2(0.5f, 1f);
+		content.anchoredPosition = Vector2.zero;
+		content.sizeDelta = Vector2.zero;
+		scroll.content = content;
+		scroll.viewport = gameObject.GetComponent<RectTransform>();
+		scroll.horizontal = false;
+		scroll.vertical = true;
+		scroll.movementType = ScrollRect.MovementType.Clamped;
+		scroll.scrollSensitivity = 40f;
+		return scroll;
+	}
+}

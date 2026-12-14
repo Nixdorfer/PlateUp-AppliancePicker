@@ -1,0 +1,290 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using AppliancePicker.Logic;
+
+namespace OfflineTests;
+
+/// <summary>Offline checks of the free-purchase night shop: rules, catalog, cart, shared session (ready / join / leave), state format.</summary>
+public static class FreeBuyTests
+{
+	private static Action<string, bool, string> _check;
+
+	private static void Check(string name, bool ok, string detail = "")
+	{
+		_check("freebuy: " + name, ok, detail ?? "");
+	}
+
+	public static void Run(Action<string, bool, string> check)
+	{
+		_check = check;
+		RuleTests();
+		CartTests();
+		SessionTests();
+		StateTests();
+	}
+
+	private static ShopOptionFacts Option(int id, int tags, bool upgrade = false, bool removed = false, int staple = 0)
+	{
+		return new ShopOptionFacts
+		{
+			Appliance = id,
+			Tags = tags,
+			SellAsUpgrade = upgrade,
+			IsRemoved = removed,
+			Staple = staple
+		};
+	}
+
+	private static void RuleTests()
+	{
+		Check("mode parse", FreeBuyRules.ParseMode("FreePurchase") == NightShopMode.FreePurchase && FreeBuyRules.ParseMode("Random") == NightShopMode.Random && FreeBuyRules.ParseMode(null) == NightShopMode.Random && FreeBuyRules.ParseMode("junk") == NightShopMode.Random);
+		const int cooking = 0x20;
+		const int halloween = 0x1000;
+		const int christmas = 0x80;
+		Check("roll: a cooking item", FreeBuyRules.NightRollCanOffer(Option(1, cooking)));
+		Check("roll: a staple (Basic request)", FreeBuyRules.NightRollCanOffer(Option(2, FreeBuyRules.TagBasic, staple: 1)));
+		Check("roll: a Basic-only item that is no staple tonight is not rolled", !FreeBuyRules.NightRollCanOffer(Option(3, FreeBuyRules.TagBasic)));
+		Check("roll: decorations (every 5th night)", FreeBuyRules.NightRollCanOffer(Option(4, FreeBuyRules.TagDecoration)));
+		Check("roll: special event items (every 5th night)", FreeBuyRules.NightRollCanOffer(Option(5, FreeBuyRules.TagSpecialEvent)));
+		Check("roll: Halloween / Christmas only tags are never rolled", !FreeBuyRules.NightRollCanOffer(Option(6, halloween)) && !FreeBuyRules.NightRollCanOffer(Option(7, christmas)));
+		Check("roll: upgraded items (SellAsUpgrade) are excluded", !FreeBuyRules.NightRollCanOffer(Option(8, cooking, upgrade: true)) && !FreeBuyRules.NightRollCanOffer(Option(8, FreeBuyRules.TagBasic, upgrade: true, staple: 1)));
+		Check("roll: removed by the shop filters", !FreeBuyRules.NightRollCanOffer(Option(9, cooking, removed: true)));
+		Check("roll: a staple with a default tag is only rolled as a staple", FreeBuyRules.MatchesRequest(Option(10, cooking, staple: 1), FreeBuyRules.TagBasic) && !FreeBuyRules.MatchesRequest(Option(10, cooking, staple: 1), FreeBuyRules.TagDefault) && FreeBuyRules.NightRollCanOffer(Option(10, cooking, staple: 1)));
+		Check("roll: no appliance", !FreeBuyRules.NightRollCanOffer(Option(0, cooking)));
+		List<ShopOptionFacts> options = new List<ShopOptionFacts>
+		{
+			Option(30, cooking),
+			Option(10, cooking),
+			Option(30, cooking),
+			Option(20, cooking, upgrade: true),
+			Option(40, halloween),
+			Option(50, cooking),
+			Option(60, cooking)
+		};
+		List<int> catalog = FreeBuyRules.Catalog(options, (int id) => id != 50, (int id) => id != 60);
+		Check("catalog: roll candidates once, in option order, in the pool and allowed", catalog.SequenceEqual(new int[2] { 30, 10 }), string.Join(",", catalog));
+		Dictionary<int, string> pool = new Dictionary<int, string>
+		{
+			[1] = "shop",
+			[2] = "upgrade",
+			[3] = "granted",
+			[4] = "enchantment"
+		};
+		Check("catalog: only the pool's \"shop\" entries are base blueprints", FreeBuyRules.IsShopPoolEntry(pool, 1) && !FreeBuyRules.IsShopPoolEntry(pool, 2) && !FreeBuyRules.IsShopPoolEntry(pool, 3) && !FreeBuyRules.IsShopPoolEntry(pool, 4) && !FreeBuyRules.IsShopPoolEntry(pool, 5) && !FreeBuyRules.IsShopPoolEntry(null, 1));
+		float m = FreeBuyRules.PriceMultiplier(new float[2] { 0.5f, 0.2f }, redEnvelopes: false);
+		Check("price: discounts multiply (1-0.5)(1-0.2)", Math.Abs(m - 0.4f) < 1e-5f, m.ToString());
+		Check("price: red envelopes x0.75", Math.Abs(FreeBuyRules.PriceMultiplier(null, redEnvelopes: true) - 0.75f) < 1e-6f);
+		Check("price: letter price rounds up like PostHelpers (Mathf.CeilToInt)", FreeBuyRules.LetterPrice(25, 0.4f) == 10 && FreeBuyRules.LetterPrice(30, 0.75f) == 23 && FreeBuyRules.LetterPrice(60, 1f) == 60 && FreeBuyRules.LetterPrice(0, 1f) == 0);
+	}
+
+	private static void CartTests()
+	{
+		FreeBuyCart cart = new FreeBuyCart();
+		cart.Add(5);
+		cart.Add(7);
+		cart.Add(5);
+		Check("cart: + twice = 2 copies", cart.Count(5) == 2 && cart.Count(7) == 1 && cart.Total == 3 && cart.Distinct == 2);
+		Check("cart: order of first add", cart.Items.Select((KeyValuePair<int, int> p) => p.Key).SequenceEqual(new int[2] { 5, 7 }));
+		Check("cart: expand = one letter per copy, grouped", cart.Expand().SequenceEqual(new int[3] { 5, 5, 7 }));
+		Check("cart: total price", cart.TotalPrice((int id) => id * 10) == 170);
+		Check("cart: − removes one copy", cart.Decrement(5) && cart.Count(5) == 1 && cart.Total == 2);
+		Check("cart: − on the last copy removes the entry", cart.Decrement(7) && cart.Count(7) == 0 && cart.Distinct == 1 && !cart.Decrement(7));
+		Check("cart: × removes every copy", cart.Remove(5) == 1 && cart.IsEmpty && cart.Remove(5) == 0);
+		for (int i = 0; i < FreeBuyCart.MaxPerItem + 5; i++)
+		{
+			cart.Add(1);
+		}
+		Check("cart: at most MaxPerItem of one", cart.Count(1) == FreeBuyCart.MaxPerItem && !cart.Add(1));
+		for (int id = 2; id < 10; id++)
+		{
+			for (int i = 0; i < FreeBuyCart.MaxPerItem; i++)
+			{
+				cart.Add(id);
+			}
+		}
+		Check("cart: at most MaxTotal", cart.Total == FreeBuyCart.MaxTotal && !cart.Add(99));
+		int dropped = cart.RemoveWhere((int id) => id != 1);
+		Check("cart: RemoveWhere drops the rest", dropped == FreeBuyCart.MaxTotal - FreeBuyCart.MaxPerItem && cart.Distinct == 1 && cart.Count(1) == FreeBuyCart.MaxPerItem);
+		cart.Clear();
+		Check("cart: clear", cart.IsEmpty && cart.Distinct == 0 && cart.Expand().Count == 0);
+	}
+
+	private static FreeBuySession NewSession(params int[] machines)
+	{
+		FreeBuySession s = new FreeBuySession(1, 4);
+		s.SetCatalog(new List<int> { 100, 200, 300 }, new List<int> { 20, 40, 60 }, randomPrices: false);
+		s.SetPresent(machines);
+		return s;
+	}
+
+	private static void SessionTests()
+	{
+		FreeBuySession s = NewSession(1);
+		Check("session: + of an offered blueprint", s.Apply(FreeBuyOps.Add, 100, 1) && s.Apply(FreeBuyOps.Add, 100, 0) && s.Cart.Count(100) == 2);
+		Check("session: + of a blueprint not offered tonight is refused", !s.Apply(FreeBuyOps.Add, 999, 1) && s.Cart.Count(999) == 0);
+		Check("session: + with a count adds that many", s.Apply(FreeBuyOps.Add, 200, 3) && s.Cart.Count(200) == 3);
+		Check("session: − / ×", s.Apply(FreeBuyOps.Decrement, 200, 0) && s.Cart.Count(200) == 2 && s.Apply(FreeBuyOps.Remove, 200, 0) && s.Cart.Count(200) == 0 && !s.Apply(FreeBuyOps.Remove, 200, 0));
+		Check("session: prices from the catalog", s.Price(100) == 20 && s.Price(300) == 60 && s.Price(999) == 0);
+		Check("session: single player ready = everyone ready", s.SetReady(1, ready: true) && s.AllReady);
+		Check("session: ready toggles off", s.SetReady(1, ready: false) && !s.AllReady && !s.SetReady(1, ready: false));
+		Check("session: a machine that is not in the game cannot be ready", !s.SetReady(77, ready: true) && !s.Ready.Contains(77));
+		// Two players.
+		s = NewSession(1, 2);
+		s.Apply(FreeBuyOps.Add, 100, 1);
+		s.SetReady(1, ready: true);
+		Check("session: one of two ready = not yet", !s.AllReady && s.Ready.Count == 1);
+		s.SetReady(2, ready: true);
+		Check("session: both ready = go", s.AllReady);
+		int version = s.Version;
+		s.Apply(FreeBuyOps.Add, 300, 1);
+		Check("session: a cart change clears every ready flag", s.Ready.Count == 0 && !s.AllReady && s.Version > version);
+		s.Apply(FreeBuyOps.Clear, 0, 0);
+		Check("session: clear empties the shared cart", s.Cart.IsEmpty);
+		s.SetReady(1, ready: true);
+		s.SetReady(2, ready: true);
+		Check("session: everyone ready with an empty cart is allowed (spawns nothing)", s.AllReady && s.Cart.Expand().Count == 0);
+		// Join / leave.
+		s = NewSession(1, 2);
+		s.SetReady(1, ready: true);
+		s.SetReady(2, ready: true);
+		s.SetPresent(new int[3] { 1, 2, 3 });
+		Check("session: a player who joins must be ready too", !s.AllReady && s.Ready.Count == 2);
+		s.SetPresent(new int[2] { 1, 2 });
+		Check("session: the joiner leaves again -> everyone ready", s.AllReady);
+		s = NewSession(1, 2, 3);
+		s.SetReady(1, ready: true);
+		s.SetReady(3, ready: true);
+		s.SetPresent(new int[2] { 1, 3 });
+		Check("session: the only player not ready leaves -> no deadlock", s.AllReady);
+		s.SetPresent(new int[2] { 3, 4 });
+		Check("session: ready flags of players who left are dropped", s.Ready.SequenceEqual(new int[1] { 3 }) && !s.AllReady);
+		s.SetPresent(new int[0]);
+		Check("session: nobody in the game is never \"everyone ready\"", !s.AllReady && s.Ready.Count == 0);
+		Check("session: unchanged player list is no change", !NewSession(1, 2).SetPresent(new int[2] { 2, 1 }));
+		// Popups / card choice.
+		s = NewSession(1);
+		s.SetReady(1, ready: true);
+		s.SetBlocked(blocked: true);
+		Check("session: a popup / card choice clears ready and blocks it", s.Ready.Count == 0 && !s.SetReady(1, ready: true) && !s.AllReady);
+		s.SetBlocked(blocked: false);
+		Check("session: after the popup ready works again", s.SetReady(1, ready: true) && s.AllReady);
+		// Catalog changes.
+		s = NewSession(1);
+		s.Apply(FreeBuyOps.Add, 100, 1);
+		s.Apply(FreeBuyOps.Add, 200, 1);
+		s.SetReady(1, ready: true);
+		s.SetCatalog(new List<int> { 100, 300 }, new List<int> { 20, 60 }, randomPrices: false);
+		Check("session: a blueprint leaving the catalog leaves the cart (and clears ready)", s.Cart.Count(200) == 0 && s.Cart.Count(100) == 1 && s.Ready.Count == 0);
+		Check("session: same catalog again is no change", !s.SetCatalog(new List<int> { 100, 300 }, new List<int> { 20, 60 }, randomPrices: false));
+		// End.
+		s = NewSession(1);
+		s.Apply(FreeBuyOps.Add, 100, 1);
+		s.SetReady(1, ready: true);
+		s.Finish(1);
+		Check("session: finished = closed, nothing changes afterwards", s.Done && !s.Open && !s.AllReady && !s.Apply(FreeBuyOps.Add, 100, 1) && !s.SetReady(1, ready: false));
+		s = NewSession(1);
+		s.Discard();
+		Check("session: discarded (day started) = closed, not done", !s.Open && !s.Done && !s.Apply(FreeBuyOps.Add, 100, 1));
+		Check("ops: prefix", FreeBuyOps.IsOp(FreeBuyOps.Ready) && FreeBuyOps.IsOp(FreeBuyOps.Open) && !FreeBuyOps.IsOp(PickerRequest.OpSpawn) && !FreeBuyOps.IsOp(PickerRequest.OpLoadoutAdd) && !FreeBuyOps.IsOp(null));
+	}
+
+	private static void StateTests()
+	{
+		FreeBuySession s = NewSession(-123456789, 42);
+		s.Apply(FreeBuyOps.Add, 100, 2);
+		s.Apply(FreeBuyOps.Add, 300, 1);
+		s.SetReady(42, ready: true);
+		FreeBuyState state = s.Snapshot(1);
+		string text = state.Encode();
+		bool ok = FreeBuyState.TryDecode(text, out var back);
+		Check("state: round trip", ok && back.Encode() == text, text);
+		Check("state: fields", ok && back.Session == 1 && back.Day == 4 && back.Mode == 1 && back.Open && !back.Done && back.CartCount(100) == 2 && back.CartCount(300) == 1 && back.CartTotal == 3 && back.TotalPrice == 100 && back.Present.SequenceEqual(new int[2] { -123456789, 42 }) && back.IsReady(42) && !back.IsReady(-123456789) && back.ReadyCount == 1 && back.Catalog.SequenceEqual(new int[3] { 100, 200, 300 }) && back.Price(200) == 40);
+		FreeBuyState flags = new FreeBuyState
+		{
+			Session = 0,
+			CanStart = true,
+			Blocked = true,
+			RandomPrices = true,
+			Done = true
+		};
+		Check("state: flags", FreeBuyState.TryDecode(flags.Encode(), out var f) && f.CanStart && f.Blocked && f.RandomPrices && f.Done && !f.Open && f.Catalog.Count == 0 && f.Cart.Count == 0);
+		Check("state: survives the channel codec (inside a result message)", ChannelCodec.TryDecodeResult(ChannelCodec.Encode(new PickerResult
+		{
+			Ok = true,
+			Message = text
+		}), out var result) && result.Message == text);
+		Check("state: other messages are not states", !FreeBuyState.TryDecode("", out _) && !FreeBuyState.TryDecode("ok", out _) && !FreeBuyState.TryDecode("fbs1;", out _) && !FreeBuyState.TryDecode(null, out _));
+		FreeBuyState older = s.Snapshot(1);
+		s.Apply(FreeBuyOps.Add, 200, 1);
+		FreeBuyState newer = s.Snapshot(1);
+		Check("state: newer version wins, a new session always wins", newer.IsNewerThan(older) && !older.IsNewerThan(newer) && new FreeBuySession(2, 5).Snapshot(0).IsNewerThan(newer));
+		// A large catalog still fits easily (the game's own views carry much bigger data).
+		FreeBuySession big = new FreeBuySession(3, 9);
+		big.SetCatalog(Enumerable.Range(0, 200).Select((int i) => -2000000000 + i * 7919).ToList(), Enumerable.Range(0, 200).Select((int i) => 10 + i).ToList(), randomPrices: false);
+		big.SetPresent(new int[4] { 1, 2, 3, 4 });
+		for (int i = 0; i < 60; i++)
+		{
+			big.Apply(FreeBuyOps.Add, big.Catalog[i % 20], 1);
+		}
+		int length = ChannelCodec.Encode(new PickerResult
+		{
+			Ok = true,
+			Message = big.Snapshot(1).Encode()
+		}).Length;
+		Check("state: 200 blueprints + a full cart stay under 6 KB", length < 6000, length + " chars");
+	}
+
+	/// <summary>The catalog rule against the game data dump: options = every shop appliance (CreateShopOptions), no filters.</summary>
+	public static void RunDump(List<JsonElement> appliances, Dictionary<int, string> pool, Action<string, bool, string> check)
+	{
+		_check = check;
+		Dictionary<string, int> bits = new Dictionary<string, int>
+		{
+			["Basic"] = 1, ["Decoration"] = 2, ["Technology"] = 4, ["FrontOfHouse"] = 8, ["Plumbing"] = 0x10, ["Cooking"] = 0x20, ["Automation"] = 0x40,
+			["Christmas"] = 0x80, ["Misc"] = 0x100, ["Office"] = 0x200, ["BlueprintUpgrader"] = 0x400, ["BlueprintStore"] = 0x800, ["Halloween"] = 0x1000, ["SpecialEvent"] = 0x2000
+		};
+		Dictionary<int, JsonElement> byId = new Dictionary<int, JsonElement>();
+		List<ShopOptionFacts> options = new List<ShopOptionFacts>();
+		foreach (JsonElement a in appliances)
+		{
+			int id = a.GetProperty("ID").GetInt32();
+			byId[id] = a;
+			bool purchasable = a.GetProperty("IsPurchasable").GetBoolean();
+			bool asUpgrade = a.GetProperty("IsPurchasableAsUpgrade").GetBoolean();
+			string season = a.GetProperty("Season").GetString();
+			if (!(purchasable || asUpgrade) || (season != "Normal" && !string.IsNullOrEmpty(season)))
+			{
+				continue;
+			}
+			int tags = 0;
+			foreach (string name in (a.GetProperty("ShoppingTags").GetString() ?? "").Split(',').Select((string t) => t.Trim()))
+			{
+				if (bits.TryGetValue(name, out var bit))
+				{
+					tags |= bit;
+				}
+			}
+			// TagStaples marks the Basic appliances as staples.
+			options.Add(Option(id, tags, asUpgrade, removed: false, ((tags & 1) != 0) ? 1 : 0));
+		}
+		List<int> catalog = FreeBuyRules.Catalog(options, (int id) => FreeBuyRules.IsShopPoolEntry(pool, id));
+		string Name(int id) => byId[id].GetProperty("asset").GetString();
+		Console.WriteLine("INFO freebuy: dump catalog (no dish filters) = " + catalog.Count + " of " + options.Count + " shop options");
+		List<string> upgrades = catalog.Where((int id) => byId[id].GetProperty("IsPurchasableAsUpgrade").GetBoolean()).Select(Name).ToList();
+		Check("dump: no IsPurchasableAsUpgrade item in the catalog", upgrades.Count == 0, string.Join(", ", upgrades));
+		List<string> notPurchasable = catalog.Where((int id) => !byId[id].GetProperty("IsPurchasable").GetBoolean()).Select(Name).ToList();
+		Check("dump: every catalog item is IsPurchasable", notPurchasable.Count == 0, string.Join(", ", notPurchasable));
+		Check("dump: every catalog item is a \"shop\" pool entry", catalog.All((int id) => FreeBuyRules.IsShopPoolEntry(pool, id)));
+		List<string> upgradeOnly = catalog.Where((int id) => byId[id].GetProperty("IsAnUpgrade").GetBoolean() && !byId[id].GetProperty("IsPurchasable").GetBoolean()).Select(Name).ToList();
+		Check("dump: no upgrade-only furniture", upgradeOnly.Count == 0, string.Join(", ", upgradeOnly));
+		string[] expectedIn = new string[3] { "Hob", "Sink - Normal", "Countertop" };
+		string[] expectedOut = new string[4] { "Hob - Danger", "Hob - Safe", "Grabber - Smart", "Dish Washer" };
+		HashSet<string> names = new HashSet<string>(catalog.Select(Name));
+		Check("dump: base items are offered (Hob, Sink - Normal, Countertop)", expectedIn.All(names.Contains), string.Join(", ", expectedIn.Where((string n) => !names.Contains(n))));
+		Check("dump: their upgrades are not (Hob - Danger / Safe, Grabber - Smart, Dish Washer)", !expectedOut.Any(names.Contains), string.Join(", ", expectedOut.Where(names.Contains)));
+		List<string> seasonal = catalog.Where((int id) => (byId[id].GetProperty("ShoppingTags").GetString() ?? "").Split(',').Select((string t) => t.Trim()).All((string t) => t == "Halloween" || t == "Christmas")).Select(Name).ToList();
+		Check("dump: no seasonal-only tagged items", seasonal.Count == 0, string.Join(", ", seasonal));
+	}
+}
