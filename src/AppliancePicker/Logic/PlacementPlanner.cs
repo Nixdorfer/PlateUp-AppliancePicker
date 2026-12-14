@@ -347,6 +347,54 @@ public sealed class PlacementPlanner
 		return dx * dx + dz * dz;
 	}
 
+	/// <summary>Distance between two neighbouring slots of a stack (tile units, along -z, towards the street).</summary>
+	public const float StackStep = 0.004f;
+
+	/// <summary>Slots per tile (0 = the tile's centre); a higher index wraps (then two items may share a slot).</summary>
+	public const int StackSlots = 100;
+
+	/// <summary>The slot an item at <paramref name="z" /> on a tile with centre <paramref name="tileZ" /> lies in.</summary>
+	public static int SlotOf(float z, int tileZ)
+	{
+		int slot = (int)Math.Round((tileZ - z) / StackStep);
+		return (slot >= 0 && slot < StackSlots) ? slot : -1;
+	}
+
+	/// <summary>
+	/// Items on one tile must not share the exact same position: the game targets the nearest interactive, and with
+	/// equal distances which one wins depends on the entity order, which changes every frame once one of them is
+	/// being acted on (pointer-targeting mods such as FreeBuild pick the first of equals) - holding act on a stack then
+	/// switches between two blueprints every frame and the purchase never completes. So every item gets its own
+	/// slot: for each planned tile in order, the lowest slot neither taken by an item already lying there
+	/// (<paramref name="used" />) nor handed out earlier in this batch. The z offset is <c>-slot * StackStep</c>.
+	/// </summary>
+	public static List<int> AssignSlots(IList<(int x, int z)> tiles, Func<(int x, int z), ICollection<int>> used)
+	{
+		List<int> slots = new List<int>(tiles.Count);
+		Dictionary<(int x, int z), HashSet<int>> taken = new Dictionary<(int x, int z), HashSet<int>>();
+		foreach ((int x, int z) tile in tiles)
+		{
+			if (!taken.TryGetValue(tile, out HashSet<int> set))
+			{
+				set = new HashSet<int>(used?.Invoke(tile) ?? (ICollection<int>)Array.Empty<int>());
+				taken[tile] = set;
+			}
+			int slot = 0;
+			while (slot < StackSlots && set.Contains(slot))
+			{
+				slot++;
+			}
+			if (slot == StackSlots)
+			{
+				// Every slot taken (more than StackSlots items on one tile): wrap round.
+				slot = set.Count % StackSlots;
+			}
+			set.Add(slot);
+			slots.Add(slot);
+		}
+		return slots;
+	}
+
 	/// <summary>How many items went to each kind of place, in the order the kinds first occurred.</summary>
 	public static List<(Placement kind, int count)> Summarise(IEnumerable<Placement> kinds)
 	{

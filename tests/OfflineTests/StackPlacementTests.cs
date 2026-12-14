@@ -20,6 +20,16 @@ public static partial class Program
 		Check("stack: front rows nearest to the door first", rows[0] == (4, -1) && PlacementPlanner.DistanceSq(rows[0], 5f, -1f) <= PlacementPlanner.DistanceSq(rows[rows.Count - 1], 5f, -1f), rows[0].ToString());
 		Check("stack: front rows distinct", rows.Distinct().Count() == rows.Count);
 
+		// ---- slots: items sharing a tile never share a position
+		List<int> slots = PlacementPlanner.AssignSlots(new List<(int x, int z)> { (1, -1), (2, -1), (1, -1), (1, -1), (2, -1) }, (t) => t == (1, -1) ? new[] { 0, 2 } : null);
+		Check("stack slots: lowest free slot per tile, existing items' slots skipped", slots.SequenceEqual(new[] { 1, 0, 3, 4, 1 }), string.Join(",", slots));
+		List<int> sixty = PlacementPlanner.AssignSlots(Enumerable.Repeat((0, 0), 60).ToList(), null);
+		Check("stack slots: 60 on one tile all distinct", sixty.Distinct().Count() == 60 && sixty.Max() == 59);
+		Check("stack slots: the offset stays on the tile", PlacementPlanner.Key(0f, -(PlacementPlanner.StackSlots - 1) * PlacementPlanner.StackStep).z == 0);
+		Check("stack slots: SlotOf reads back the slot", Enumerable.Range(0, PlacementPlanner.StackSlots).All((k) => PlacementPlanner.SlotOf(-3f - k * PlacementPlanner.StackStep, -3) == k) && PlacementPlanner.SlotOf(-2.7f, -3) == -1);
+		List<int> wrap = PlacementPlanner.AssignSlots(Enumerable.Repeat((0, 0), PlacementPlanner.StackSlots + 5).ToList(), null);
+		Check("stack slots: more than StackSlots on one tile still get a slot (wrap)", wrap.Count == PlacementPlanner.StackSlots + 5 && wrap.All((k) => k >= 0 && k < PlacementPlanner.StackSlots));
+
 		// ---- ordering: door -> inside -> stacked at the door
 		List<(int x, int z)> door = new List<(int x, int z)> { (4, -1), (7, -1), (3, -1) };
 		List<(int x, int z)> inside = new List<(int x, int z)> { (5, 2), (5, 3) };

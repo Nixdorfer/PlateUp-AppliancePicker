@@ -191,7 +191,44 @@ public partial class SpawnPlacer : GenericSystemBase, IModSystem
 				Kind = hasDoor ? Placement.Outside : Placement.Player
 			});
 		}
+		// Items sharing a tile get their own slot (a few thousandths of a tile apart), so the game's targeting always
+		// picks the same one while a player holds act on a stack (PlacementPlanner.AssignSlots).
+		Dictionary<(int x, int z), HashSet<int>> used = UsedSlots();
+		List<int> slots = PlacementPlanner.AssignSlots(spots.Select((Spot s) => PlacementPlanner.Key(s.Position.x, s.Position.z)).ToList(), (t) => used.TryGetValue(t, out var set) ? set : null);
+		for (int i = 0; i < spots.Count; i++)
+		{
+			if (slots[i] > 0)
+			{
+				Spot spot = spots[i];
+				spot.Position.z -= slots[i] * PlacementPlanner.StackStep;
+				spots[i] = spot;
+			}
+		}
 		return spots;
+	}
+
+	/// <summary>Slots (PlacementPlanner.SlotOf) taken by the items lying on each tile now.</summary>
+	private Dictionary<(int x, int z), HashSet<int>> UsedSlots()
+	{
+		Dictionary<(int x, int z), HashSet<int>> used = new Dictionary<(int x, int z), HashSet<int>>();
+		using NativeArray<Entity> entities = _items.ToEntityArray(Allocator.Temp);
+		foreach (Entity entity in entities)
+		{
+			Vector3 position = base.EntityManager.GetComponentData<CPosition>(entity).Position;
+			(int x, int z) key = PlacementPlanner.Key(position.x, position.z);
+			int slot = PlacementPlanner.SlotOf(position.z, key.z);
+			if (slot < 0)
+			{
+				continue;
+			}
+			if (!used.TryGetValue(key, out HashSet<int> set))
+			{
+				set = new HashSet<int>();
+				used[key] = set;
+			}
+			set.Add(slot);
+		}
+		return used;
 	}
 
 	/// <summary>
@@ -262,14 +299,16 @@ public partial class SpawnPlacer : GenericSystemBase, IModSystem
 
 	/// <summary>
 	/// Outdoor tiles the players can walk to from the outside door tile without moving furniture (letters and
-	/// blueprints on the way can be picked up), in a box around the front of the lot (the post rows plus two rows
-	/// beyond). Walls only exist between room tiles (garden fences); plain outdoor tiles are open.
+	/// blueprints on the way can be picked up), only inside the area the game lets players stand in (PlayerBounds:
+	/// the game's EnforcePlayerBounds puts a player beyond it back at the door, so the street beyond the post rows
+	/// is no way to a stack). Walls only exist between room tiles (garden fences); plain outdoor tiles are open.
 	/// </summary>
 	private HashSet<(int x, int z)> OutdoorReachable((int x, int z) start, Bounds bounds, HashSet<(int x, int z)> blocking, Dictionary<(int x, int z), CLayoutRoomTile> floor)
 	{
-		int minX = Mathf.FloorToInt(bounds.min.x) - 2;
-		int maxX = Mathf.CeilToInt(bounds.max.x) + 2;
-		int minZ = start.z - 3;
+		Bounds play = PlayerArea(bounds, GetFrontDoor());
+		int minX = Mathf.CeilToInt(play.min.x - 0.001f);
+		int maxX = Mathf.FloorToInt(play.max.x + 0.001f);
+		int minZ = Mathf.CeilToInt(play.min.z - 0.001f);
 		int maxZ = start.z;
 		HashSet<(int x, int z)> seen = new HashSet<(int x, int z)> { start };
 		Queue<(int x, int z)> queue = new Queue<(int x, int z)>();
@@ -381,6 +420,36 @@ public partial class SpawnPlacer : GenericSystemBase, IModSystem
 
 	/// <summary>The lot's bounds, as the game's deliveries use them (self-test).</summary>
 	public Bounds LotBounds => base.Bounds;
+
+	/// <summary>
+	/// Where players may stand (vanilla EnforcePlayerBounds / PickUpAndDropAppliance): the lot's bounds plus the two
+	/// rows in front of the front door, expanded by half a tile. A player beyond it is put back at the door.
+	/// </summary>
+	public static Bounds PlayerArea(Bounds lot, Vector3 frontDoor)
+	{
+		Bounds play = lot;
+		play.Encapsulate(frontDoor + new Vector3(0f, 0f, -2f));
+		play.Expand(0.5f);
+		return play;
+	}
+
+	/// <summary>Self-test: the area players may stand in (PlayerArea of this lot).</summary>
+	public Bounds PlayerBounds => PlayerArea(base.Bounds, GetFrontDoor());
+
+	/// <summary>Self-test: tiles nothing may be put down on (vanilla PerformDrop): reroll / practice / nameplate tiles, the door and the tile outside it.</summary>
+	public HashSet<(int x, int z)> NoDropTiles()
+	{
+		Vector3 door = GetFrontDoor();
+		Vector3 outside = GetFrontDoor(get_external_tile: true);
+		return new HashSet<(int x, int z)>
+		{
+			PlacementPlanner.Key(GetRerollTile().x, GetRerollTile().z),
+			PlacementPlanner.Key(GetPracticeTile().x, GetPracticeTile().z),
+			PlacementPlanner.Key(GetNameplateTile().x, GetNameplateTile().z),
+			PlacementPlanner.Key(door.x, door.z),
+			PlacementPlanner.Key(outside.x, outside.z)
+		};
+	}
 
 	/// <summary>Tiles something lies on (self-test: compare before / after).</summary>
 	public HashSet<(int x, int z)> OccupiedTiles()
