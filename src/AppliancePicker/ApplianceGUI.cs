@@ -512,6 +512,7 @@ public class ApplianceGUI : MonoBehaviour
 		{
 			AddSideItem(category.Key, category.Label);
 		}
+		FreeBuy.FreeBuyWindow.AddSidebarEntry(_sideContent, _font, Close);
 		BuildTooltip();
 		_root.SetActive(value: false);
 	}

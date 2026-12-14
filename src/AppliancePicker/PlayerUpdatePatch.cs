@@ -55,6 +55,7 @@ internal class PlayerUpdatePatch
 		}
 
 		ApplianceGUI.EnsureInstance();
+		FreeBuy.FreeBuyWindow.EnsureInstance();
 		if (!NativeMenu.IsBuilt)
 		{
 			NativeMenu.Build();

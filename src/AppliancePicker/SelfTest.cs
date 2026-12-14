@@ -22,11 +22,12 @@ namespace AppliancePicker;
 /// Optional: --apcn-selftest-wait=SECONDS (how long to wait for a restaurant, default 900),
 /// --apcn-selftest-quit (quit the game when done).
 /// </summary>
-public class SelfTest : MonoBehaviour
+public partial class SelfTest : MonoBehaviour
 {
 	public const string Argument = "--apcn-selftest";
 
-	private const string OutDir = "D:/Proj/PlateUp/_test/AppliancePicker";
+	/// <summary>Result folder; --apcn-selftest-out=DIR overrides it (parallel branches keep their results apart).</summary>
+	private static readonly string OutDir = ArgValue("--apcn-selftest-out") ?? "D:/Proj/PlateUp/_test/AppliancePicker";
 
 	private readonly List<string> _lines = new List<string>();
 
@@ -191,6 +192,12 @@ public class SelfTest : MonoBehaviour
 			Finish();
 			yield break;
 		}
+		if (FreeBuyOnly)
+		{
+			yield return FreeBuyOnlyRun();
+			Finish();
+			yield break;
+		}
 		Locale originalLocale = Localisation.CurrentLocale;
 		bool originalPrice = NativeMenu.SpawnAtOriginalPrice;
 		Step("pure rules", PureChecks);
@@ -234,6 +241,8 @@ public class SelfTest : MonoBehaviour
 
 		}
 		yield return RestaurantChecks();
+		Step("night shop: pure rules", FreeBuyPureChecks);
+		yield return FreeBuyChecks();
 		Finish();
 	}
 

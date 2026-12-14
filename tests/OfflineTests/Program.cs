@@ -85,6 +85,7 @@ public static class Program
 		string path = args.FirstOrDefault((string a) => !a.StartsWith("--")) ?? "D:/Proj/research-v2/appliances-dump.json";
 		bool list = args.Contains("--list");
 		PureTests();
+		FreeBuyTests.Run(Check);
 		if (!File.Exists(path))
 		{
 			Console.WriteLine("SKIP dump tests — no dump at " + path);
@@ -100,6 +101,7 @@ public static class Program
 		string season = args.FirstOrDefault((string a) => a.StartsWith("--season="))?.Substring(9) ?? "Normal";
 		List<PoolSource> sources = PoolSources(appliances, idOf);
 		Dictionary<int, string> pool = CatalogRules.BlueprintPool(sources, new int[1] { idOf["Booking Desk"] }, season);
+		FreeBuyTests.RunDump(appliances, pool, Check);
 		Console.WriteLine("INFO season=" + season + " blueprint pool=" + pool.Count + ": " + string.Join(", ", pool.GroupBy((KeyValuePair<int, string> p) => p.Value).OrderBy((IGrouping<string, KeyValuePair<int, string>> g) => g.Key).Select((IGrouping<string, KeyValuePair<int, string>> g) => g.Key + "=" + g.Count())));
 		List<(ApplianceFacts facts, string zh)> all = appliances.Select((JsonElement a) => (Facts(a, pool.Keys), a.GetProperty("zh").GetProperty("Name").GetString())).ToList();
 		Dictionary<string, List<string>> hidden = new Dictionary<string, List<string>>();

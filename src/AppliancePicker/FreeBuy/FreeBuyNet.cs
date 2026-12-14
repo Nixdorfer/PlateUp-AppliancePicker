@@ -1,0 +1,556 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using AppliancePicker.Logic;
+using AppliancePicker.Net;
+using Controllers;
+using Kitchen;
+using KitchenMods;
+using Unity.Collections;
+using Unity.Entities;
+using UnityEngine;
+
+namespace AppliancePicker.FreeBuy;
+
+/// <summary>
+/// The shared night shop over the mod's request channel (see PickerNet). The host owns the one
+/// <see cref="FreeBuySession" /> (cart, ready flags, who is in the game) and broadcasts its <see cref="FreeBuyState" />
+/// after every change and every 2 seconds; every player's window shows that state. Any player changes the cart or
+/// their ready flag with a request (FreeBuyOps); the host applies it. When every machine in the game is ready the
+/// host spawns the cart's letters (FreeBuyShop.SpawnLetters) and the session is done: every window closes.
+/// </summary>
+public static class FreeBuyNet
+{
+	/// <summary>Seconds between the host's periodic state broadcasts (a player who joins mid-shopping gets the state).</summary>
+	private const float BroadcastInterval = 2f;
+
+	/// <summary>A client forgets the host's state when no broadcast came for this long (day started, host left).</summary>
+	private const float StaleAfter = 6.5f;
+
+	/// <summary>Finished nights of this game process; see <see cref="CompletedNights" /> for why a reload clears some.</summary>
+	private static readonly CompletedNights Completed = new CompletedNights();
+
+	/// <summary>The host world of the last kitchen frame (a different world, or a frame outside the kitchen in between: the restaurant was (re)loaded).</summary>
+	private static World _kitchenWorld;
+
+	private static bool _wasKitchen;
+
+	/// <summary>Self-test: times a restaurant was entered / loaded, nights it made shoppable again, the night save state at the last finish.</summary>
+	internal static int RestaurantEntries { get; private set; }
+
+	internal static int ForgottenNights { get; private set; }
+
+	internal static bool LastFinishAfterNightSave { get; private set; }
+
+	private static int _sessionCounter = 1 + new System.Random().Next(1, 100000) * 100;
+
+	private static bool _dirty;
+
+	private static float _nextBroadcast;
+
+	private static FreeBuyState _remote;
+
+	private static float _remoteTime = -100f;
+
+	private static bool _subscribed;
+
+	private static FreeBuyState _hostSnapshot;
+
+	private static string _hostSnapshotKey;
+
+	// Host world facts, refreshed every frame by FreeBuyHostSystem.
+	internal static bool HostNight;
+
+	internal static bool HostBlocked;
+
+	internal static int HostDay;
+
+	internal static string HostRestaurant = "";
+
+	internal static int HostFrame = -100;
+
+	/// <summary>Which game blockers hold the shop back (diagnostics, empty when none).</summary>
+	internal static string BlockReason = "";
+
+	/// <summary>Host: tonight's session (null: none).</summary>
+	public static FreeBuySession Session { get; private set; }
+
+	/// <summary>Raised on every machine when the state it shows changed.</summary>
+	public static event Action Changed;
+
+	/// <summary>Requests the host applied (self-test).</summary>
+	public static int HostHandled { get; private set; }
+
+	/// <summary>Sessions finished with every player ready (self-test).</summary>
+	public static int Finished { get; private set; }
+
+	/// <summary>This game instance (InputSourceIdentifier); local co-op players share it.</summary>
+	public static int LocalMachine => InputSourceIdentifier.Identifier.Value;
+
+	private static bool HostFresh => Time.frameCount - HostFrame <= 5;
+
+	/// <summary>The night shop as this machine shows it, null when there is nothing to show.</summary>
+	public static FreeBuyState State
+	{
+		get
+		{
+			if (PickerNet.IsClient)
+			{
+				EnsureSubscribed();
+				if (_remote != null && (Time.unscaledTime - _remoteTime > StaleAfter || !PickerChannelView.IsAvailable))
+				{
+					_remote = null;
+				}
+				return _remote;
+			}
+			return HostState();
+		}
+	}
+
+	internal static void EnsureSubscribed()
+	{
+		if (!_subscribed)
+		{
+			_subscribed = true;
+			PickerChannelView.ResultReceived += OnResult;
+		}
+	}
+
+	/// <summary>Client: a state from the host (broadcast, or the reply to one of our requests).</summary>
+	private static void OnResult(PickerResult result)
+	{
+		if (!PickerNet.IsClient || result == null || !FreeBuyState.TryDecode(result.Message, out var state))
+		{
+			return;
+		}
+		if (!state.IsNewerThan(_remote) && Time.unscaledTime - _remoteTime < StaleAfter)
+		{
+			_remoteTime = Time.unscaledTime;
+			return;
+		}
+		_remote = state;
+		_remoteTime = Time.unscaledTime;
+		RaiseChanged();
+	}
+
+	private static void RaiseChanged()
+	{
+		try
+		{
+			Changed?.Invoke();
+		}
+		catch (Exception ex)
+		{
+			Debug.LogWarning("[Dory's Appliance Picker] Night shop update failed: " + ex.Message);
+		}
+	}
+
+	/// <summary>
+	/// Changes the shared shop: applied directly on the host, sent to the host by a client. False when there is no
+	/// channel (the host does not run this mod version).
+	/// </summary>
+	public static bool Send(string op, int id = 0, int count = 0)
+	{
+		if (!PickerNet.IsClient)
+		{
+			HostApply(op, id, count);
+			return true;
+		}
+		EnsureSubscribed();
+		if (!PickerChannelView.IsAvailable)
+		{
+			return false;
+		}
+		return PickerChannelView.Send(new PickerRequest
+		{
+			Op = op,
+			RequestId = PickerNet.NewRequestId(),
+			PlayerId = PlayerUpdatePatch.LocalPlayerId,
+			Id = id,
+			Count = count
+		});
+	}
+
+	/// <summary>Ready for the cart this machine shows (<paramref name="cartStamp" />, see FreeBuyState.CartStamp) or not ready.</summary>
+	public static bool SetReady(bool ready, int cartStamp)
+	{
+		return Send(FreeBuyOps.Ready, LocalMachine, ready ? cartStamp : 0);
+	}
+
+	/// <summary>Host: a request from the channel (any player, the host's own loop-back included). Returns the state as the reply.</summary>
+	internal static string HostExecute(PickerRequest request)
+	{
+		HostApply(request.Op, request.Id, request.Count);
+		return HostState()?.Encode() ?? "";
+	}
+
+	private static void HostApply(string op, int id, int count)
+	{
+		HostHandled++;
+		bool changed;
+		if (op == FreeBuyOps.Open)
+		{
+			changed = TryStartManual();
+		}
+		else if (op == FreeBuyOps.Get)
+		{
+			changed = true;
+		}
+		else
+		{
+			changed = Session != null && Session.Apply(op, id, count);
+		}
+		if (changed)
+		{
+			MarkDirty();
+		}
+	}
+
+	private static void MarkDirty()
+	{
+		_dirty = true;
+		_hostSnapshotKey = null;
+		RaiseChanged();
+	}
+
+	private static string RestaurantDayKey(int day)
+	{
+		return HostRestaurant + ":" + day;
+	}
+
+	/// <summary>Host: no session tonight, but one may be opened (a run loaded at night in free-purchase mode).</summary>
+	private static bool CanStartHost()
+	{
+		return Session == null && HostNight && HostFresh && HostDay >= 1 && FreeBuyShop.Mode == NightShopMode.FreePurchase && !Completed.Contains(RestaurantDayKey(HostDay));
+	}
+
+	private static bool TryStartManual()
+	{
+		if (!CanStartHost())
+		{
+			return false;
+		}
+		Start(HostDay, "opened from the sidebar");
+		return true;
+	}
+
+	private static void Start(int day, string why)
+	{
+		Session = new FreeBuySession(++_sessionCounter, day);
+		_catalogFrame = -1000;
+		Debug.Log("[Dory's Appliance Picker] Night shop session " + Session.Id + " for night " + day + " (" + why + ")");
+	}
+
+	private static FreeBuyState HostState()
+	{
+		if (Session == null && !(HostNight && HostFresh && FreeBuyShop.Mode == NightShopMode.FreePurchase))
+		{
+			return null;
+		}
+		int mode = (int)FreeBuyShop.Mode;
+		bool canStart = CanStartHost();
+		string key = (Session?.Id ?? 0) + ":" + (Session?.Version ?? 0) + ":" + mode + ":" + canStart + ":" + HostDay;
+		if (_hostSnapshot == null || key != _hostSnapshotKey)
+		{
+			_hostSnapshot = (Session != null) ? Session.Snapshot(mode) : new FreeBuyState
+			{
+				Mode = mode,
+				Day = HostDay
+			};
+			_hostSnapshot.CanStart = canStart;
+			_hostSnapshotKey = key;
+		}
+		return _hostSnapshot;
+	}
+
+	/// <summary>Host: the state to broadcast now (after a change, or periodically), null when nothing is due.</summary>
+	internal static PickerResult TakeBroadcast()
+	{
+		bool due = _dirty || Time.unscaledTime >= _nextBroadcast;
+		if (!due)
+		{
+			return null;
+		}
+		FreeBuyState state = HostState();
+		_dirty = false;
+		_nextBroadcast = Time.unscaledTime + BroadcastInterval;
+		if (state == null)
+		{
+			return null;
+		}
+		return new PickerResult
+		{
+			RequestId = "",
+			Ok = true,
+			Message = state.Encode()
+		};
+	}
+
+	private static int _catalogFrame = -1000;
+
+	/// <summary>Host, every frame (FreeBuyHostSystem).</summary>
+	internal static void HostUpdate(World world, bool kitchen, bool night, bool day, bool blocked, int dayNumber, string restaurant, IEnumerable<int> machines, bool nightSaved)
+	{
+		if (kitchen && (!_wasKitchen || _kitchenWorld != world))
+		{
+			RestaurantEntered("entered");
+		}
+		_wasKitchen = kitchen;
+		if (kitchen)
+		{
+			_kitchenWorld = world;
+		}
+		HostNight = kitchen && night;
+		HostBlocked = blocked;
+		HostDay = dayNumber;
+		HostRestaurant = restaurant ?? "";
+		HostFrame = Time.frameCount;
+		if (!kitchen)
+		{
+			FreeBuyShop.PendingDay = -1;
+			if (Session != null)
+			{
+				EndSession("left the restaurant");
+			}
+			return;
+		}
+		if (FreeBuyShop.PendingDay >= 0)
+		{
+			int pending = FreeBuyShop.PendingDay;
+			FreeBuyShop.PendingDay = -1;
+			if (Session != null && Session.Open)
+			{
+				Session.Discard();
+			}
+			Start(pending, "the night's roll was skipped");
+			MarkDirty();
+		}
+		if (Session == null)
+		{
+			return;
+		}
+		if (day || !night)
+		{
+			EndSession("the day started");
+			return;
+		}
+		if (!Session.Open)
+		{
+			return;
+		}
+		bool changed = Session.SetPresent(machines);
+		changed |= Session.SetBlocked(blocked);
+		if (!blocked && (Time.frameCount - _catalogFrame >= 60 || Session.Catalog.Count == 0 && Time.frameCount - _catalogFrame >= 10))
+		{
+			_catalogFrame = Time.frameCount;
+			try
+			{
+				List<FreeBuyItem> items = FreeBuyShop.BuildCatalog(world.EntityManager);
+				FreeBuyShop.PriceMultiplier(world.EntityManager, out var randomPrices, out _);
+				changed |= Session.SetCatalog(items.Select((FreeBuyItem i) => i.Id).ToList(), items.Select((FreeBuyItem i) => i.Price).ToList(), randomPrices);
+			}
+			catch (Exception ex)
+			{
+				Debug.LogWarning("[Dory's Appliance Picker] Night shop catalog failed: " + ex.Message);
+			}
+		}
+		if (Session.AllReady)
+		{
+			int spawned = 0;
+			List<int> letters = Session.Cart.Expand();
+			try
+			{
+				spawned = FreeBuyShop.SpawnLetters(world, letters);
+			}
+			catch (Exception ex)
+			{
+				Debug.LogError("[Dory's Appliance Picker] Night shop letters failed: " + ex);
+			}
+			Session.Finish(spawned);
+			// After the night's save these letters are in no save file: a reload of this night may shop again.
+			LastFinishAfterNightSave = nightSaved;
+			Completed.Add(RestaurantDayKey(Session.Day), !nightSaved);
+			Finished++;
+			Debug.Log("[Dory's Appliance Picker] Night shop session " + Session.Id + " done: everyone ready (" + string.Join(",", Session.Present.Select((int m) => m.ToString()).ToArray()) + "), " + spawned + " / " + letters.Count + " letters");
+			changed = true;
+		}
+		if (changed)
+		{
+			MarkDirty();
+		}
+	}
+
+	/// <summary>
+	/// Host: a restaurant was entered (new run, or a save loaded). Nights finished after their night save have no
+	/// letters in the loaded game, so their shop can be opened again from the sidebar.
+	/// </summary>
+	private static void RestaurantEntered(string why)
+	{
+		RestaurantEntries++;
+		if (Session != null)
+		{
+			// A session of the restaurant as it was before: its letters (if any) are not in this world.
+			if (Session.Open)
+			{
+				Session.Discard();
+			}
+			Session = null;
+			_hostSnapshotKey = null;
+		}
+		int forgotten = Completed.ForgetUnsaved();
+		ForgottenNights += forgotten;
+		if (forgotten > 0)
+		{
+			Debug.Log("[Dory's Appliance Picker] Night shop: restaurant " + why + ", " + forgotten + " finished night(s) without saved letters can be shopped again");
+		}
+	}
+
+	/// <summary>Host: the session ends without everyone ready (nothing is spawned); the closed state is broadcast once.</summary>
+	private static void EndSession(string why)
+	{
+		if (Session.Open)
+		{
+			Session.Discard();
+			Debug.Log("[Dory's Appliance Picker] Night shop session " + Session.Id + " closed (" + why + "), nothing spawned");
+			MarkDirty();
+			return;
+		}
+		if (!_dirty)
+		{
+			Session = null;
+			_hostSnapshotKey = null;
+		}
+	}
+
+	/// <summary>Self-test: forget tonight's session and the finished nights (host only).</summary>
+	internal static void TestReset()
+	{
+		Session = null;
+		Completed.Clear();
+		FreeBuyShop.PendingDay = -1;
+		MarkDirty();
+	}
+
+	/// <summary>Self-test: what entering the restaurant again (a reload) does to the finished nights.</summary>
+	internal static void TestRestaurantEntered()
+	{
+		RestaurantEntered("reloaded (self-test)");
+		MarkDirty();
+	}
+
+	/// <summary>Self-test: starts a session for tonight as if the roll had been skipped.</summary>
+	internal static void TestStart(int day)
+	{
+		Start(day, "self-test");
+		MarkDirty();
+	}
+}
+
+/// <summary>Host: feeds the world state into <see cref="FreeBuyNet" /> (night, popups / card choice, players) every frame.</summary>
+[AlwaysUpdateSystem]
+public class FreeBuyHostSystem : GenericSystemBase, IModSystem
+{
+	private EntityQuery _kitchen;
+
+	private EntityQuery _night;
+
+	private EntityQuery _day;
+
+	private EntityQuery _blockers;
+
+	private EntityQuery _players;
+
+	private readonly List<int> _machines = new List<int>();
+
+	private EntityQuery _options;
+
+	private bool _wasBlocked;
+
+	private EntityQuery _requests;
+
+	private EntityQuery _popups;
+
+	private EntityQuery _showing;
+
+	private EntityQuery _nightSaved;
+
+	/// <summary>FullSaveAtNight's private SHasSaved marker was found (self-test).</summary>
+	internal static bool NightSaveMarkerKnown { get; private set; }
+
+	/// <summary>The night's autosave was requested (FullSaveAtNight.SHasSaved exists), last host frame (self-test).</summary>
+	internal static bool NightSaved { get; private set; }
+
+	protected override void Initialise()
+	{
+		base.Initialise();
+		// FullSaveAtNight adds its private SHasSaved singleton when it requests the night's full save (first unpaused
+		// night frame) and removes it on the next night's first frame.
+		Type marker = typeof(FullSaveAtNight).GetNestedType("SHasSaved", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+		NightSaveMarkerKnown = marker != null;
+		if (marker != null)
+		{
+			_nightSaved = GetEntityQuery(ComponentType.ReadOnly(marker));
+		}
+		else
+		{
+			Debug.LogWarning("[Dory's Appliance Picker] FullSaveAtNight.SHasSaved not found: finished nights stay finished after a reload");
+		}
+		_kitchen = GetEntityQuery(typeof(SKitchenMarker));
+		_night = GetEntityQuery(typeof(SIsNightTime));
+		_day = GetEntityQuery(typeof(SIsDayTime));
+		_players = GetEntityQuery(typeof(CPlayer));
+		// The same blockers HandleNewShop waits for before it delivers the night's letters.
+		_blockers = GetEntityQuery(new QueryHelper().Any(typeof(CProgressionOption), typeof(CProgressionRequest), typeof(CPopup), typeof(FindBonusUnlocks.SIsShowing)));
+		_options = GetEntityQuery(typeof(CProgressionOption));
+		_requests = GetEntityQuery(typeof(CProgressionRequest));
+		_popups = GetEntityQuery(typeof(CPopup));
+		_showing = GetEntityQuery(typeof(FindBonusUnlocks.SIsShowing));
+	}
+
+	/// <summary>Which of HandleNewShop's blockers exist (diagnostics).</summary>
+	internal string BlockReason()
+	{
+		return "options=" + _options.CalculateEntityCount() + " requests=" + _requests.CalculateEntityCount() + " popups=" + _popups.CalculateEntityCount() + " bonusShowing=" + _showing.CalculateEntityCount();
+	}
+
+	protected override void OnUpdate()
+	{
+		if (!PickerNet.Simulates(base.World) || PickerNet.IsClient)
+		{
+			return;
+		}
+		try
+		{
+			_machines.Clear();
+			using (NativeArray<CPlayer> players = _players.ToComponentDataArray<CPlayer>(Allocator.Temp))
+			{
+				foreach (CPlayer player in players)
+				{
+					if (!_machines.Contains(player.InputSource))
+					{
+						_machines.Add(player.InputSource);
+					}
+				}
+			}
+			string restaurant = TryGetSingleton<SFixedSeed>(out var seed) ? seed.Seed.StrValue : "";
+			int day = TryGetSingleton<SDay>(out var sday) ? sday.Day : 0;
+			bool blocked = !_blockers.IsEmpty;
+			if (blocked != _wasBlocked)
+			{
+				_wasBlocked = blocked;
+				FreeBuyNet.BlockReason = blocked ? BlockReason() : "";
+				if (blocked && FreeBuyNet.Session != null && FreeBuyNet.Session.Open)
+				{
+					Debug.Log("[Dory's Appliance Picker] Night shop waits for the game: " + FreeBuyNet.BlockReason);
+				}
+			}
+			// Unknown marker: assume the night was not saved yet (the night stays done after a reload, the old behaviour).
+			NightSaved = NightSaveMarkerKnown && !_nightSaved.IsEmptyIgnoreFilter;
+			FreeBuyNet.HostUpdate(base.World, !_kitchen.IsEmptyIgnoreFilter, !_night.IsEmptyIgnoreFilter, !_day.IsEmptyIgnoreFilter, blocked, day, restaurant, _machines, NightSaved);
+		}
+		catch (Exception ex)
+		{
+			Debug.LogError("[Dory's Appliance Picker] Night shop: " + ex);
+		}
+	}
+}

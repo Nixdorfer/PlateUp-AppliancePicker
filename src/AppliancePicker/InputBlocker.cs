@@ -36,7 +36,7 @@ public sealed class InputBlocker : IInputConsumer
 	}
 
 	/// <summary>True while the picker is open or input is still being held back after closing it.</summary>
-	public static bool IsBlocking => Main.ShowMenu || _mouseLatched || Time.frameCount - _closedFrame <= 2;
+	public static bool IsBlocking => Main.ShowMenu || FreeBuy.FreeBuyWindow.IsOpen || _mouseLatched || Time.frameCount - _closedFrame <= 2;
 
 	private static bool AnyMouseButton()
 	{
@@ -48,6 +48,11 @@ public sealed class InputBlocker : IInputConsumer
 		if (_mouseLatched && !AnyMouseButton())
 		{
 			_mouseLatched = false;
+		}
+		if (FreeBuy.FreeBuyWindow.IsOpen)
+		{
+			// The night shop opens by itself: controllers drive it through the game's menu actions.
+			FreeBuy.FreeBuyWindow.Instance?.OnMenuInput(player_id, state);
 		}
 		return IsBlocking ? InputConsumerState.Terminated : InputConsumerState.NotConsumed;
 	}
