@@ -61,41 +61,78 @@ public class ProvideStartingLoadout : GenericSystemBase, IModSystem
 	{
 		List<KeyValuePair<int, int>> items = StartingLoadout.ToProvide().ToList();
 		Dictionary<int, int> provided = new Dictionary<int, int>();
+		List<(int id, Vector3 position)> placed = new List<(int, Vector3)>();
 		if (items.Count == 0)
 		{
-			StartingLoadout.NoteProvided(provided);
+			StartingLoadout.NoteProvided(provided, placed);
 			return;
 		}
-		// One tile per item, at the front door first, then inside (SpawnPlacer). The booking desk letter
-		// (ProvideStartingEnvelopes, next frame) takes the first free post tile: keep it.
+		// Entries without blueprint mode: ready furniture placed in the restaurant first (RoomPlanner), so the door
+		// placement below already sees them. Where no suitable tile is left, that copy comes as a letter instead.
+		List<int> roomIds = new List<int>();
+		foreach (KeyValuePair<int, int> item in items)
+		{
+			if (PlacedInRoom(item.Key))
+			{
+				for (int i = 0; i < item.Value; i++)
+				{
+					roomIds.Add(item.Key);
+				}
+			}
+		}
+		SpawnPlacer placer = SpawnPlacer.For(base.World);
+		List<SpawnPlacer.RoomSpot?> roomSpots = (roomIds.Count > 0 && placer != null) ? placer.PlanRoom(roomIds) : roomIds.Select((int _) => (SpawnPlacer.RoomSpot?)null).ToList();
+		Dictionary<int, List<Placement>> kinds = items.ToDictionary((KeyValuePair<int, int> p) => p.Key, (KeyValuePair<int, int> _) => new List<Placement>());
+		Dictionary<int, int> toDoor = items.ToDictionary((KeyValuePair<int, int> p) => p.Key, (KeyValuePair<int, int> p) => PlacedInRoom(p.Key) ? 0 : p.Value);
+		for (int r = 0; r < roomIds.Count; r++)
+		{
+			if (roomSpots[r].HasValue)
+			{
+				placer.CreatePlaced(roomIds[r], roomSpots[r].Value);
+				kinds[roomIds[r]].Add(Placement.Placed);
+				placed.Add((roomIds[r], roomSpots[r].Value.Position));
+			}
+			else
+			{
+				toDoor[roomIds[r]]++;
+			}
+		}
+		// Blueprint mode, wallpapers / floors and room overflow: one tile per item at the front door first, then
+		// inside (SpawnPlacer). The booking desk letter (ProvideStartingEnvelopes, next frame) takes the first free
+		// post tile: keep it.
 		bool keepBookingDeskTile = HasSingleton<SPlayerLevel>() && GetSingleton<SPlayerLevel>().Level >= 1;
-		List<SpawnPlacer.Spot> spots = SpawnService.Place(base.World, items.Sum((KeyValuePair<int, int> p) => p.Value), Vector3.zero, keepBookingDeskTile);
+		List<SpawnPlacer.Spot> spots = SpawnService.Place(base.World, toDoor.Values.Sum(), Vector3.zero, keepBookingDeskTile);
 		int next = 0;
 		foreach (KeyValuePair<int, int> item in items)
 		{
-			List<Placement> kinds = new List<Placement>();
-			for (int i = 0; i < item.Value && next < spots.Count; i++)
+			for (int i = 0; i < toDoor[item.Key] && next < spots.Count; i++)
 			{
 				SpawnPlacer.Spot spot = spots[next++];
 				if (!SpawnFree(item.Key, spot.Position))
 				{
 					break;
 				}
-				kinds.Add(spot.Kind);
+				kinds[item.Key].Add(spot.Kind);
 			}
-			if (kinds.Count > 0)
+			if (kinds[item.Key].Count > 0)
 			{
-				provided[item.Key] = kinds.Count;
-				// One toast per blueprint (×N), shown once the new restaurant has faded in.
-				SpawnService.Announce(item.Key, kinds, 0, ToastDelay);
+				provided[item.Key] = kinds[item.Key].Count;
+				// One toast per blueprint and place (×N), shown once the new restaurant has faded in.
+				SpawnService.Announce(item.Key, kinds[item.Key], 0, ToastDelay);
 			}
 			else
 			{
 				Debug.LogWarning("[Dory's Appliance Picker] Starting loadout: unknown blueprint " + item.Key + " skipped");
 			}
 		}
-		StartingLoadout.NoteProvided(provided);
-		Debug.Log("[Dory's Appliance Picker] Starting loadout: " + provided.Values.Sum() + " free blueprints (" + string.Join(", ", provided.Select((KeyValuePair<int, int> p) => p.Key + "x" + p.Value).ToArray()) + ")");
+		StartingLoadout.NoteProvided(provided, placed);
+		Debug.Log("[Dory's Appliance Picker] Starting loadout: " + provided.Values.Sum() + " items (" + string.Join(", ", provided.Select((KeyValuePair<int, int> p) => p.Key + "x" + p.Value).ToArray()) + "), " + placed.Count + " placed in the restaurant");
+	}
+
+	/// <summary>An appliance entry without blueprint mode: placed in the restaurant as ready furniture.</summary>
+	private static bool PlacedInRoom(int id)
+	{
+		return !StartingLoadout.Local.IsBlueprint(id) && GameData.Main.TryGet<Appliance>(id, out var appliance, warn_if_fail: false) && appliance != null;
 	}
 
 	/// <summary>A free blueprint letter for an appliance, or a wallpaper / floor roll for a decor.</summary>

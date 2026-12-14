@@ -48,6 +48,9 @@ public static class StartingLoadout
 	/// <summary>What the last new run received: ID -> copies actually spawned (self-test).</summary>
 	public static Dictionary<int, int> LastProvided { get; private set; } = new Dictionary<int, int>();
 
+	/// <summary>What the last new run received as ready furniture placed in the restaurant: ID and tile (self-test).</summary>
+	public static List<(int id, Vector3 position)> LastPlaced { get; private set; } = new List<(int id, Vector3 position)>();
+
 	/// <summary>The host's own (saved) loadout.</summary>
 	public static LoadoutList Local
 	{
@@ -87,6 +90,25 @@ public static class StartingLoadout
 	public static Outcome Clear()
 	{
 		return Apply(PickerRequest.OpLoadoutClear, 0, 0);
+	}
+
+	/// <summary>True when the entry arrives as a free blueprint letter at the door (false: placed in the restaurant).</summary>
+	public static bool IsBlueprint(int id)
+	{
+		return Current.IsBlueprint(id);
+	}
+
+	public static Outcome SetBlueprint(int id, bool on)
+	{
+		return Apply(PickerRequest.OpLoadoutBlueprint, id, on ? 1 : 0);
+	}
+
+	/// <summary>The host's switch: does a new run get the game's own starting furniture (default on)?</summary>
+	public static bool OriginalFurniture => Current.OriginalFurniture;
+
+	public static Outcome SetOriginalFurniture(bool on)
+	{
+		return Apply(PickerRequest.OpLoadoutOriginal, 0, on ? 1 : 0);
 	}
 
 	/// <summary>Client: asks the host for its loadout (on joining and when the window opens).</summary>
@@ -172,6 +194,15 @@ public static class StartingLoadout
 		case PickerRequest.OpLoadoutClear:
 			list.Clear();
 			break;
+		case PickerRequest.OpLoadoutBlueprint:
+			if (id != 0)
+			{
+				list.SetBlueprint(id, count != 0);
+			}
+			break;
+		case PickerRequest.OpLoadoutOriginal:
+			list.OriginalFurniture = count != 0;
+			break;
 		}
 		return list.Encode() != before;
 	}
@@ -246,10 +277,11 @@ public static class StartingLoadout
 	}
 
 	/// <summary>Host: records what a new run received (self-test and log).</summary>
-	internal static void NoteProvided(Dictionary<int, int> provided)
+	internal static void NoteProvided(Dictionary<int, int> provided, List<(int id, Vector3 position)> placed)
 	{
 		ProvidedRuns++;
 		LastProvided = provided;
+		LastPlaced = placed;
 	}
 
 	/// <summary>

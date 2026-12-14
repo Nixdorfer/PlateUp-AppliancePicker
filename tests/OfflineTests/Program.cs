@@ -13,7 +13,7 @@ namespace OfflineTests;
 /// The dump (written by an in-game dumper) has one object per appliance with its asset name, en/zh info,
 /// ShoppingTags, flags, upgrades and properties, plus the Decor objects.
 /// </summary>
-public static class Program
+public static partial class Program
 {
 	private static int _fail;
 
@@ -552,6 +552,7 @@ public static class Program
 		string tmp = RichText.Compose(rows, textMeshPro: true, chinese: false);
 		PoolTests();
 		LoadoutTests();
+		LoadoutModeTests();
 		PlacementTests();
 
 		Check("compose (TMP keeps sprites)", tmp.Contains("<sprite name=\"cook\">"));

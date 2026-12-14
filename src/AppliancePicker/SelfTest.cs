@@ -22,7 +22,7 @@ namespace AppliancePicker;
 /// Optional: --apcn-selftest-wait=SECONDS (how long to wait for a restaurant, default 900),
 /// --apcn-selftest-quit (quit the game when done).
 /// </summary>
-public class SelfTest : MonoBehaviour
+public partial class SelfTest : MonoBehaviour
 {
 	public const string Argument = "--apcn-selftest";
 
@@ -924,6 +924,7 @@ public class SelfTest : MonoBehaviour
 				Check("window: Hob and Belt cards in Starting loadout", ok: false);
 			}
 		}
+		LoadoutModeChecks(hob, belt);
 		_expectedLoadout = StartingLoadout.Current.Items.ToDictionary((KeyValuePair<int, int> p) => p.Key, (KeyValuePair<int, int> p) => p.Value);
 		Info("starting loadout for the new-run check: \"" + StartingLoadout.Current.Encode() + "\"");
 	}
@@ -1200,8 +1201,8 @@ public class SelfTest : MonoBehaviour
 			}
 			else
 			{
-				int free = CountFreeBlueprints(em, item.Key);
-				Check("starting loadout: " + name + " ×" + item.Value + " free blueprint(s) in the restaurant", free == item.Value, free.ToString());
+				int free = CountLoadoutItem(em, item.Key);
+				Check("starting loadout: " + name + " ×" + item.Value + (StartingLoadout.Local.IsBlueprint(item.Key) ? " free blueprint(s)" : " placed / free blueprint(s)") + " in the restaurant", free == item.Value, free.ToString());
 			}
 		}
 	}
@@ -1321,7 +1322,12 @@ public class SelfTest : MonoBehaviour
 	private static int CountLoadoutItem(EntityManager em, int id)
 	{
 		PickerEntry entry = ApplianceRegistry.GetEntry(id);
-		return (entry != null && entry.IsDecor) ? CountDecor(em, id) : CountFreeBlueprints(em, id);
+		if (entry != null && entry.IsDecor)
+		{
+			return CountDecor(em, id);
+		}
+		// Without blueprint mode: placed in the restaurant (where the loadout put them), plus any that came as a letter.
+		return CountFreeBlueprints(em, id) + StartingLoadout.LastPlaced.Count(((int id, Vector3 position) p) => p.id == id && ApplianceAt(em, id, p.position));
 	}
 
 	private static int PendingSaves(EntityManager em)
@@ -1441,6 +1447,7 @@ public class SelfTest : MonoBehaviour
 		if (routine != null)
 		{
 			StartCoroutine(routine);
+			StartCoroutine(WatchLoadoutToasts());
 		}
 	}
 
@@ -1495,6 +1502,7 @@ public class SelfTest : MonoBehaviour
 					LoadoutPlacementChecks(em);
 				});
 				yield return LoadoutToastChecks();
+				yield return LoadoutModeRunChecks();
 				yield return CaptureWorld("world_new_run_loadout");
 				yield return RestartDayLoadoutChecks();
 				if (!InRestaurant(out em))
@@ -1609,6 +1617,7 @@ public class SelfTest : MonoBehaviour
 			Check("request channel loop-back: conveyor blueprint spawned", beltAfter > beltBefore, beltBefore + " -> " + beltAfter);
 		}
 		yield return LoadoutChannelChecks(belt);
+		yield return LoadoutModeChannelChecks(belt);
 	}
 
 	/// <summary>
@@ -2218,7 +2227,7 @@ public class SelfTest : MonoBehaviour
 	private IEnumerator LoadoutToastChecks()
 	{
 		Dictionary<int, int> got = StartingLoadout.LastProvided;
-		Placement[] kinds = new Placement[4] { Placement.Door, Placement.Inside, Placement.Indoors, Placement.Outside };
+		Placement[] kinds = new Placement[5] { Placement.Door, Placement.Inside, Placement.Indoors, Placement.Outside, Placement.Placed };
 		// Items announced for one blueprint (sum of the ×N), and in how many toasts.
 		Func<KeyValuePair<int, int>, (int items, int toasts)> matches = delegate(KeyValuePair<int, int> item)
 		{
@@ -2271,7 +2280,7 @@ public class SelfTest : MonoBehaviour
 				Info("starting loadout toast: " + SourceName(item.Key) + " ×" + item.Value + " split over " + m.toasts + " places");
 			}
 		}
-		if (SpawnToast.Canvas != null)
+		if (SpawnToast.Canvas != null && !_loadoutToastsCaptured)
 		{
 			yield return CaptureCanvas(SpawnToast.Canvas, "toast_loadout");
 		}

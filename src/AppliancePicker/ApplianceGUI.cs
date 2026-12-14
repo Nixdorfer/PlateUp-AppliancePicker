@@ -22,7 +22,7 @@ namespace AppliancePicker;
 /// (in the Starting loadout category: − count + ×). Hovering a card shows the same details as the game's own
 /// info card. While searching, only "All" is available.
 /// </summary>
-public class ApplianceGUI : MonoBehaviour
+public partial class ApplianceGUI : MonoBehaviour
 {
 	internal sealed class Card
 	{
@@ -62,6 +62,11 @@ public class ApplianceGUI : MonoBehaviour
 		public GameObject Badge;
 
 		public Text BadgeText;
+
+		/// <summary>Blueprint mode on / off (Starting loadout category, appliances only; see ApplianceGUI.Loadout.cs).</summary>
+		public Button BlueprintButton;
+
+		public Text BlueprintText;
 	}
 
 	internal sealed class SideItem
@@ -479,6 +484,7 @@ public class ApplianceGUI : MonoBehaviour
 		_clearText.resizeTextMaxSize = 16;
 		_clearButton.onClick.AddListener(ClearLoadoutClicked);
 		_clearButton.gameObject.SetActive(value: false);
+		BuildLoadoutHeader(w);
 		Text closeText;
 		Button close = MakeButton(w, "Close", Width - 60f, 10f, 44f, 44f, Danger, out closeText, 24);
 		closeText.text = "×";
@@ -714,6 +720,7 @@ public class ApplianceGUI : MonoBehaviour
 		{
 			RemoveFromLoadout(card.Entry);
 		});
+		BuildBlueprintToggle(card);
 		UpdateLoadoutCard(card);
 		UpdateStar(card);
 		UpdateCardPrice(card, NativeMenu.SpawnAtOriginalPrice);
@@ -755,11 +762,12 @@ public class ApplianceGUI : MonoBehaviour
 	{
 		int count = StartingLoadout.Count(card.Entry.Id);
 		bool editing = _selected == PickerCategories.StartLoadout;
-		card.Badge.SetActive(count > 0);
+		card.Badge.SetActive(count > 0 && !editing);
 		card.BadgeText.text = "×" + count;
 		card.AddButton.gameObject.SetActive(!editing);
 		card.EditRow.SetActive(editing);
 		card.EditCount.text = count.ToString();
+		UpdateBlueprintToggle(card, editing);
 	}
 
 	private void ChangeLoadout(PickerEntry entry, int delta)
@@ -859,6 +867,7 @@ public class ApplianceGUI : MonoBehaviour
 		{
 			_clearText.text = label;
 		}
+		UpdateLoadoutHeader();
 	}
 
 	private static void UpdateStar(Card card)
@@ -1042,7 +1051,7 @@ public class ApplianceGUI : MonoBehaviour
 		else if (_selected == PickerCategories.StartLoadout)
 		{
 			int blueprints = StartingLoadout.ShownTotal;
-			text = PickerNet.IsClient ? L10n.F("Starting loadout (the host's, shared by every player): {0} free blueprints for every new run", blueprints) : L10n.F("Starting loadout: {0} free blueprints for every new run", blueprints);
+			text = PickerNet.IsClient ? LoadoutText.F("Starting loadout (the host's, shared by every player): {0} free items for every new run", blueprints) : LoadoutText.F("Starting loadout: {0} free items for every new run", blueprints);
 			int hidden = StartingLoadout.HiddenTotal;
 			if (hidden > 0)
 			{
