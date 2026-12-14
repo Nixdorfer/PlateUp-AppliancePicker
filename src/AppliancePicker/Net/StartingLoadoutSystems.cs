@@ -180,9 +180,14 @@ internal static class BookingDeskTilePatch
 			}
 			HashSet<(int x, int z)> occupied = placer.OccupiedTiles();
 			_searching = true;
+			Vector3 first = candidate;
 			while (__result && occupied.Contains(PlacementPlanner.Key(candidate.x, candidate.z)))
 			{
 				__result = __instance.FindTile(ref placed_tile, floor_tiles, out candidate);
+			}
+			if (!__result || candidate != first)
+			{
+				Debug.Log("[Dory's Appliance Picker] Booking Desk letter: post tile " + first + " is taken, " + (__result ? ("using " + candidate) : "using the game's fallback tile"));
 			}
 		}
 		catch (Exception ex)
