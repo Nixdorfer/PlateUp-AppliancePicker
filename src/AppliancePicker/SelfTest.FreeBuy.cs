@@ -21,7 +21,8 @@ namespace AppliancePicker;
 /// Plays two real day cycles in the throw-away run: day 1 in free-purchase mode (no vanilla roll, the shop opens,
 /// Ready spawns the cart's letters; then the night's autosave is reloaded for real (LoadFullAutosave): the shop opens
 /// by itself, Skip on the empty cart closes it without letters; practice mode entered and left (the night stays done);
-/// the next day started and restarted as after a lost day (the day-start save is loaded, the shop opens again)),
+/// the next day started and restarted as after a lost day (the day-start save is loaded, the shop opens again),
+/// quit to the HQ mid-night and continued from the HQ's save pedestal (the shop opens again)),
 /// then a day in random mode (the vanilla roll as before).
 /// </summary>
 public partial class SelfTest
@@ -814,6 +815,7 @@ public partial class SelfTest
 		Check("night shop reload: the skipped night is done (no reopen)", FreeBuyNet.State != null && !FreeBuyNet.State.CanStart && !FreeBuyWindow.CanReopen);
 		yield return PracticeReturn(day);
 		yield return RestartAfterLostDay(day);
+		yield return ContinueFromHq(day);
 	}
 
 	/// <summary>Removes the parcels' start-day block (this throw-away run does not need them unopened).</summary>
@@ -971,15 +973,154 @@ public partial class SelfTest
 		{
 			yield break;
 		}
-		until = Time.realtimeSinceStartup + 20f;
+		yield return SkipLoadedNight("night shop restart day", session, finishedBefore);
+	}
+
+	/// <summary>
+	/// "Continue" after quitting mid-night, the vanilla way: quit to the HQ (PlayerManager's QuitToLobby:
+	/// Persistence.FullWorld.Save of the run's slot, then QuitToLobbyPopup's accept: scene transition to the HQ), then
+	/// the run's save pedestal in the HQ (ActivateSaveReload -> LoadPreviousSave popup; ActivateFullSavePopup's accept
+	/// sets SSelectedLocation and starts LoadFullAutosave). Unlike the reloads in place above, the host sees frames
+	/// outside the kitchen in between: the restaurant is "entered" (FreeBuyNet.HostUpdate's !_wasKitchen branch).
+	/// </summary>
+	private IEnumerator ContinueFromHq(int day)
+	{
+		if (!InRestaurant(out var em))
+		{
+			yield break;
+		}
+		yield return ClosePopupsAndWait();
+		if (!InRestaurant(out em))
+		{
+			yield break;
+		}
+		int slot = -1;
+		using (EntityQuery q = em.CreateEntityQuery(typeof(SSelectedLocation)))
+		{
+			if (!q.IsEmptyIgnoreFilter && q.GetSingleton<SSelectedLocation>().Valid)
+			{
+				slot = q.GetSingleton<SSelectedLocation>().Selected.Slot;
+			}
+		}
+		bool canSave = Count<SPreventSaving>(em) == 0;
+		Check("night shop continue: the run has a save slot and may save at night", slot >= 0 && canSave, "slot " + slot + ", SPreventSaving " + !canSave);
+		if (slot < 0 || !canSave)
+		{
+			yield break;
+		}
+		int savesBefore = FreeBuyNet.WorldSaves;
+		int loadsBefore = FreeBuyNet.WorldLoads;
+		int entriesBefore = FreeBuyNet.RestaurantEntries;
+		int opensBefore = FreeBuyNet.LoadedNightOpens;
+		int finishedBefore = FreeBuyNet.Finished;
+		bool saved = false;
+		Step("night shop continue: quit to the HQ (FullWorld.Save of slot " + slot + ", scene transition to the HQ)", delegate
+		{
+			saved = Persistence.FullWorld.Save(em, slot);
+			StartTransition(em, SceneType.Franchise);
+		});
+		float until = Time.realtimeSinceStartup + 90f;
+		CLocationChoice choice = default(CLocationChoice);
+		bool sawOutside = false;
+		while (Time.realtimeSinceStartup < until)
+		{
+			sawOutside |= GameInfo.CurrentScene != SceneType.Kitchen;
+			if (GameInfo.CurrentScene == SceneType.Franchise && HqSaveChoice(slot, out choice))
+			{
+				break;
+			}
+			yield return null;
+		}
+		bool inHq = GameInfo.CurrentScene == SceneType.Franchise && HqSaveChoice(slot, out choice);
+		Check("night shop continue: quit to the HQ, the run's save is on its pedestal", saved && FreeBuyNet.WorldSaves > savesBefore && inHq && choice.State == SaveState.Loaded, "saved " + saved + ", saves " + savesBefore + " -> " + FreeBuyNet.WorldSaves + ", scene " + GameInfo.CurrentScene + ", pedestal " + (inHq ? choice.State.ToString() : "none"));
+		Check("night shop continue: no shop window in the HQ", !FreeBuyWindow.IsOpen && !FreeBuyWindow.CanReopen && (FreeBuyNet.Session == null || !FreeBuyNet.Session.Open));
+		if (!inHq || choice.State != SaveState.Loaded)
+		{
+			yield break;
+		}
+		yield return new WaitForSecondsRealtime(3f);
+		Step("night shop continue: continue the run (LoadPreviousSave accept: SSelectedLocation + LoadFullAutosave)", delegate
+		{
+			EntityManager hq = World.DefaultGameObjectInjectionWorld.EntityManager;
+			SSelectedLocation selected = new SSelectedLocation
+			{
+				Valid = true,
+				Selected = choice
+			};
+			using (EntityQuery q = hq.CreateEntityQuery(typeof(SSelectedLocation)))
+			{
+				if (q.IsEmptyIgnoreFilter)
+				{
+					hq.SetComponentData(hq.CreateEntity(typeof(SSelectedLocation)), selected);
+				}
+				else
+				{
+					q.SetSingleton(selected);
+				}
+			}
+			StartTransition(hq, SceneType.LoadFullAutosave);
+		});
+		yield return WaitForReload(loadsBefore, entriesBefore, day, 120f);
+		bool inside = InRestaurant(out em) && Count<SKitchenMarker>(em) > 0;
+		Check("night shop continue: the run was loaded from the HQ (night " + day + ", entered from outside the kitchen)", inside && sawOutside && FreeBuyNet.WorldLoads > loadsBefore && FreeBuyNet.RestaurantEntries == entriesBefore + 1 && Count<SIsNightTime>(em) > 0 && FreeBuyShop.DayOf(em) == day && FreeBuyNet.LastEntryReason == "entered", "loads " + loadsBefore + " -> " + FreeBuyNet.WorldLoads + ", entries " + entriesBefore + " -> " + FreeBuyNet.RestaurantEntries + ", day " + (inside ? FreeBuyShop.DayOf(em).ToString() : "?") + ", entry \"" + FreeBuyNet.LastEntryReason + "\"");
+		FreeBuySession session = FreeBuyNet.Session;
+		Check("night shop continue: the shop opened by itself for the continued night", session != null && session.Open && session.Day == day && FreeBuyNet.LoadedNightOpens == opensBefore + 1 && FreeBuyNet.LastStartReason == "loaded at night", (session == null) ? "no session" : ("session day " + session.Day + ", open " + session.Open + ", opens " + opensBefore + " -> " + FreeBuyNet.LoadedNightOpens + ", reason " + FreeBuyNet.LastStartReason));
+		if (session == null || !session.Open)
+		{
+			yield break;
+		}
+		yield return SkipLoadedNight("night shop continue", session, finishedBefore);
+	}
+
+	/// <summary>The run's save pedestal in the HQ (CLocationChoice of <paramref name="slot" />).</summary>
+	private static bool HqSaveChoice(int slot, out CLocationChoice choice)
+	{
+		choice = default(CLocationChoice);
+		World world = World.DefaultGameObjectInjectionWorld;
+		if (world == null)
+		{
+			return false;
+		}
+		using EntityQuery q = world.EntityManager.CreateEntityQuery(typeof(CLocationChoice));
+		using NativeArray<CLocationChoice> all = q.ToComponentDataArray<CLocationChoice>(Allocator.Temp);
+		bool found = false;
+		foreach (CLocationChoice c in all)
+		{
+			if (c.Slot == slot && (!found || c.State == SaveState.Loaded))
+			{
+				choice = c;
+				found = true;
+			}
+		}
+		return found;
+	}
+
+	/// <summary>GenericSystemBase.StartSceneTransition: one SPerformSceneTransition (CDoNotPersist) unless one is running.</summary>
+	private static void StartTransition(EntityManager em, SceneType next)
+	{
+		using EntityQuery q = em.CreateEntityQuery(typeof(SPerformSceneTransition));
+		if (q.IsEmptyIgnoreFilter)
+		{
+			Entity e = em.CreateEntity(typeof(SPerformSceneTransition), typeof(CDoNotPersist));
+			em.SetComponentData(e, new SPerformSceneTransition
+			{
+				NextScene = next
+			});
+		}
+	}
+
+	/// <summary>A loaded night's shop opened by itself: the window shows Skip on the empty cart, Skip closes it without letters.</summary>
+	private IEnumerator SkipLoadedNight(string tag, FreeBuySession session, int finishedBefore)
+	{
+		float until = Time.realtimeSinceStartup + 20f;
 		while ((session.Catalog.Count == 0 || !FreeBuyWindow.IsOpen) && Time.realtimeSinceStartup < until)
 		{
 			yield return ClosePopupsAndWait();
 			yield return null;
 		}
 		FreeBuyWindow window = FreeBuyWindow.Instance;
-		Check("night shop restart day: the window is open, the button says Skip", FreeBuyWindow.IsOpen && window != null && session.Cart.IsEmpty && (window.ReadyLabel.StartsWith("Skip ") || window.ReadyLabel.StartsWith("跳过 ")), (window == null) ? "no window" : ("\"" + window.ReadyLabel + "\""));
-		if (window == null || !FreeBuyWindow.IsOpen || !InRestaurant(out em))
+		Check(tag + ": the window is open, the button says Skip", FreeBuyWindow.IsOpen && window != null && session.Cart.IsEmpty && (window.ReadyLabel.StartsWith("Skip ") || window.ReadyLabel.StartsWith("跳过 ")), (window == null) ? "no window" : ("\"" + window.ReadyLabel + "\""));
+		if (window == null || !FreeBuyWindow.IsOpen || !InRestaurant(out var em))
 		{
 			yield break;
 		}
@@ -995,7 +1136,7 @@ public partial class SelfTest
 			yield return null;
 		}
 		int lettersAfter = InRestaurant(out em) ? CountShopLetters(em) : -1;
-		Check("night shop restart day: Skip closes it without letters", session.Done && session.Spawned == 0 && !FreeBuyWindow.IsOpen && FreeBuyNet.Finished == finishedBefore + 1 && lettersAfter == lettersBefore, "done " + session.Done + ", spawned " + session.Spawned + ", letters " + lettersBefore + " -> " + lettersAfter);
+		Check(tag + ": Skip closes it without letters", session.Done && session.Spawned == 0 && !FreeBuyWindow.IsOpen && FreeBuyNet.Finished == finishedBefore + 1 && lettersAfter == lettersBefore, "done " + session.Done + ", spawned " + session.Spawned + ", letters " + lettersBefore + " -> " + lettersAfter);
 	}
 
 	/// <summary>Starts the day like "everyone ready", ends it at once (SIsDebugSpeedrun) and checks the night's roll.</summary>
