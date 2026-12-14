@@ -25,9 +25,15 @@ public sealed class PickerRequest
 	/// <summary>Starting loadout: only send the current loadout back.</summary>
 	public const string OpLoadoutGet = "lo_get";
 
+	/// <summary>Starting loadout: blueprint mode of entry Id on (Count 1) or off (Count 0).</summary>
+	public const string OpLoadoutBlueprint = "lo_bp";
+
+	/// <summary>Starting loadout: the game's own starting furniture on (Count 1) or off (Count 0).</summary>
+	public const string OpLoadoutOriginal = "lo_orig";
+
 	public static bool IsLoadoutOp(string op)
 	{
-		return op == OpLoadoutAdd || op == OpLoadoutSet || op == OpLoadoutClear || op == OpLoadoutGet;
+		return op == OpLoadoutAdd || op == OpLoadoutSet || op == OpLoadoutClear || op == OpLoadoutGet || op == OpLoadoutBlueprint || op == OpLoadoutOriginal;
 	}
 
 	public string Op = "";

@@ -16,7 +16,9 @@ public enum Placement
 	/// <summary>No restaurant door (e.g. the HQ): the nearest free tile around the player.</summary>
 	Player = 3,
 	/// <summary>The game's "letters spawn inside" option is on: inside near the players, like the game's own letters.</summary>
-	Indoors = 4
+	Indoors = 4,
+	/// <summary>Starting loadout without blueprint mode: ready furniture placed in the restaurant (RoomPlanner).</summary>
+	Placed = 5
 }
 
 /// <summary>

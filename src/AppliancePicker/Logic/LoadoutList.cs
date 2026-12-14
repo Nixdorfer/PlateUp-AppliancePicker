@@ -9,7 +9,9 @@ namespace AppliancePicker.Logic;
 /// <summary>
 /// The starting loadout: how many free copies of each blueprint (appliance or decor ID) a new run starts with.
 /// Keeps the order in which entries were first added. Pure, so it can be tested offline.
-/// Text form: "id:count,id:count" (invariant culture).
+/// Text form: "id:count,id:count" (invariant culture), then "bp:id" for every entry in blueprint mode and "orig:0"
+/// when the game's own starting furniture is switched off. Older versions skip those tokens (no colon-separated
+/// numbers), so a downgrade keeps the entries and only loses the two settings.
 /// </summary>
 public sealed class LoadoutList
 {
@@ -23,6 +25,19 @@ public sealed class LoadoutList
 
 	private readonly Dictionary<int, int> _counts = new Dictionary<int, int>();
 
+	/// <summary>Entries that arrive as a (free) blueprint letter at the door instead of placed in the restaurant.</summary>
+	private readonly HashSet<int> _blueprint = new HashSet<int>();
+
+	private const string BlueprintToken = "bp:";
+
+	private const string OriginalToken = "orig:0";
+
+	/// <summary>
+	/// False: a new run does not get the game's own starting furniture (counters, sinks, tables, ...); see
+	/// OriginalFurnitureRules for what stays. True (default): vanilla.
+	/// </summary>
+	public bool OriginalFurniture { get; set; } = true;
+
 	public int Total { get; private set; }
 
 	public int Distinct => _order.Count;
@@ -33,6 +48,22 @@ public sealed class LoadoutList
 	public int Count(int id)
 	{
 		return _counts.TryGetValue(id, out var n) ? n : 0;
+	}
+
+	/// <summary>True when the entry arrives as a blueprint letter at the door (false: placed in the restaurant).</summary>
+	public bool IsBlueprint(int id)
+	{
+		return _blueprint.Contains(id);
+	}
+
+	/// <summary>Switches blueprint mode of an entry that is in the list. Returns false when nothing changed.</summary>
+	public bool SetBlueprint(int id, bool on)
+	{
+		if (!_counts.ContainsKey(id))
+		{
+			return false;
+		}
+		return on ? _blueprint.Add(id) : _blueprint.Remove(id);
 	}
 
 	/// <summary>Sets the count of one blueprint (clamped to the limits; 0 removes it). Returns the count now stored.</summary>
@@ -49,6 +80,7 @@ public sealed class LoadoutList
 		{
 			_counts.Remove(id);
 			_order.Remove(id);
+			_blueprint.Remove(id);
 		}
 		else
 		{
@@ -69,10 +101,12 @@ public sealed class LoadoutList
 		return Set(id, old + delta) - old;
 	}
 
+	/// <summary>Removes every entry (and their blueprint mode). The original-furniture switch is a setting and stays.</summary>
 	public void Clear()
 	{
 		_order.Clear();
 		_counts.Clear();
+		_blueprint.Clear();
 		Total = 0;
 	}
 
@@ -97,20 +131,50 @@ public sealed class LoadoutList
 			}
 			sb.Append(id.ToString(CultureInfo.InvariantCulture)).Append(':').Append(_counts[id].ToString(CultureInfo.InvariantCulture));
 		}
-		return sb.ToString();
+		foreach (int id in _order)
+		{
+			if (_blueprint.Contains(id))
+			{
+				sb.Append(',').Append(BlueprintToken).Append(id.ToString(CultureInfo.InvariantCulture));
+			}
+		}
+		if (!OriginalFurniture)
+		{
+			sb.Append(',').Append(OriginalToken);
+		}
+		return (sb.Length > 0 && sb[0] == ',') ? sb.ToString(1, sb.Length - 1) : sb.ToString();
 	}
 
 	/// <summary>Reads the text form; malformed parts are skipped and the limits applied.</summary>
 	public static LoadoutList Parse(string text)
 	{
 		LoadoutList list = new LoadoutList();
-		foreach (string part in (text ?? "").Split(','))
+		List<int> blueprint = new List<int>();
+		foreach (string raw in (text ?? "").Split(','))
 		{
+			string part = raw.Trim();
+			if (part == OriginalToken)
+			{
+				list.OriginalFurniture = false;
+				continue;
+			}
+			if (part.StartsWith(BlueprintToken, StringComparison.Ordinal))
+			{
+				if (int.TryParse(part.Substring(BlueprintToken.Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out var bp))
+				{
+					blueprint.Add(bp);
+				}
+				continue;
+			}
 			int colon = part.IndexOf(':');
 			if (colon > 0 && int.TryParse(part.Substring(0, colon).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) && int.TryParse(part.Substring(colon + 1).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var count) && id != 0)
 			{
 				list.Add(id, count);
 			}
+		}
+		foreach (int id in blueprint)
+		{
+			list.SetBlueprint(id, on: true);
 		}
 		return list;
 	}

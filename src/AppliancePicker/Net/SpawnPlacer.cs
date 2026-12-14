@@ -31,7 +31,7 @@ namespace AppliancePicker.Net;
 /// CAllowPlacingOver. Methods are called outside the system's update (from the F6 window, the request handler and the
 /// starting loadout), so nothing here depends on OnUpdate having run.
 /// </summary>
-public class SpawnPlacer : GenericSystemBase, IModSystem
+public partial class SpawnPlacer : GenericSystemBase, IModSystem
 {
 	public struct Spot
 	{

@@ -106,6 +106,10 @@ public class SpawnToast : MonoBehaviour
 	public static string Compose(string name, bool isDecor, int count, Placement place, string nextTo = null)
 	{
 		string what = (count > 1) ? (name + " ×" + count) : name;
+		if (place == Placement.Placed)
+		{
+			return LoadoutText.F("Placed: {0}", what) + " " + LoadoutText.T("(in the restaurant)");
+		}
 		string head = isDecor ? L10n.F("Spawned: {0}", what) : L10n.F("Blueprint spawned: {0}", what);
 		string where = place switch
 		{
