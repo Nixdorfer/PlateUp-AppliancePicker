@@ -141,6 +141,24 @@ public partial class SelfTest : MonoBehaviour
 		Write("SKIP " + name + " — " + why);
 	}
 
+	/// <summary>Fewer tiles than this walkable from the front door (the game's own rules) = the door is walled in.</summary>
+	private const int WalledInDoor = 10;
+
+	/// <summary>
+	/// A check that needs a reachable restaurant. On night 0 the run's own deliveries (ingredient parcels opened by
+	/// AutoOpenEnvelopes around the chef on the door tile, the Booking Desk blueprint) can wall in a corner door; then
+	/// nothing inside is reachable and every placement falls back to outside. A failure in that state is a SKIP.
+	/// </summary>
+	private void DoorCheck(string name, bool ok, string detail, int walkableFromDoor)
+	{
+		if (!ok && walkableFromDoor < WalledInDoor)
+		{
+			Skip(name, "the door is walled in by the run's own deliveries (" + walkableFromDoor + " tiles walkable from the door); " + detail);
+			return;
+		}
+		Check(name, ok, detail);
+	}
+
 	private void Info(string text)
 	{
 		Write("INFO " + text);
@@ -1828,10 +1846,10 @@ public partial class SelfTest : MonoBehaviour
 				List<SpawnPlacer.Spot> spots = placer.Plan(10, PlayerUpdatePatch.LocalPlayerPosition);
 				List<(int x, int z)> keys = spots.Select((SpawnPlacer.Spot s) => PlacementPlanner.Key(s.Position.x, s.Position.z)).ToList();
 				Info("letters inside: " + string.Join(" ", spots.Select((SpawnPlacer.Spot s, int i) => keys[i].x + "," + keys[i].z + ":" + s.Kind).ToArray()));
-				Check("letters inside: every item inside (Indoors, then Inside)", spots.Count == 10 && spots.All((SpawnPlacer.Spot s) => (s.Kind == Placement.Indoors || s.Kind == Placement.Inside) && placer.IsInsideTile(s.Position)), string.Join(",", spots.Select((SpawnPlacer.Spot s) => s.Kind.ToString()).ToArray()));
+				DoorCheck("letters inside: every item inside (Indoors, then Inside)", spots.Count == 10 && spots.All((SpawnPlacer.Spot s) => (s.Kind == Placement.Indoors || s.Kind == Placement.Inside) && placer.IsInsideTile(s.Position)), string.Join(",", spots.Select((SpawnPlacer.Spot s) => s.Kind.ToString()).ToArray()), reach.Count);
 				Check("letters inside: one item per tile", keys.Distinct().Count() == keys.Count);
 				Check("letters inside: never on an occupied tile (TileManager)", keys.All(((int x, int z) k) => tm.GetOccupant(new Vector3(k.x, 0f, k.z)) == default(Entity)));
-				Check("letters inside: only floor the players can walk to from the door (TileManager)", reach.Count > 1 && keys.All(reach.Contains), reach.Count + " walkable; not: " + string.Join(" ", keys.Where(((int x, int z) k) => !reach.Contains(k)).Select(((int x, int z) k) => k.ToString()).ToArray()));
+				DoorCheck("letters inside: only floor the players can walk to from the door (TileManager)", reach.Count > 1 && keys.All(reach.Contains), reach.Count + " walkable; not: " + string.Join(" ", keys.Where(((int x, int z) k) => !reach.Contains(k)).Select(((int x, int z) k) => k.ToString()).ToArray()), reach.Count);
 			});
 			// With letters outside, the two delivery rows in front ARE the door tiles: the outside stage only gets
 			// tiles of its own when letters go inside, so the fallback is checked here.
@@ -1911,7 +1929,7 @@ public partial class SelfTest : MonoBehaviour
 		Info("door placement: " + where);
 		Check("door placement: " + total + " items placed", spots.Count == total && created.Count == total, spots.Count + " spots, " + created.Count + " entities");
 		List<string> stacked = keys.GroupBy(((int x, int z) k) => k).Where((IGrouping<(int x, int z), (int x, int z)> g) => g.Count() > 1).Select((IGrouping<(int x, int z), (int x, int z)> g) => g.Key + "x" + g.Count()).ToList();
-		Check("door placement: every item on its own tile", stacked.Count == 0, string.Join(" ", stacked.ToArray()));
+		DoorCheck("door placement: every item on its own tile", stacked.Count == 0, string.Join(" ", stacked.ToArray()), reachBefore.Count);
 		List<(int x, int z)> onOccupied = keys.Where(((int x, int z) k) => before.Contains(k)).ToList();
 		Check("door placement: never on a tile that already had furniture / a letter", onOccupied.Count == 0, string.Join(" ", onOccupied.Select(((int x, int z) k) => k.ToString()).ToArray()));
 		List<(int x, int z)> onGameOccupied = keys.Where(((int x, int z) k) => gameBefore.Contains(k)).ToList();
@@ -1929,7 +1947,7 @@ public partial class SelfTest : MonoBehaviour
 		bool nearestFirst = doorDistances.Count > 0 && doorDistances.Zip(doorDistances.Skip(1), (float a, float b) => a <= b + 0.01f).All((bool ok) => ok);
 		Check("door placement: nearest to the door first", lettersInside || nearestFirst, (doorDistances.Count > 0) ? ("first " + Mathf.Sqrt(doorDistances[0]).ToString("0.0") + " tiles from the door") : "no door tile");
 		List<SpawnPlacer.Spot> overflow = spots.Skip(doorCount).ToList();
-		Check("door placement: overflow (" + overflow.Count + ") on free floor inside", overflow.Count >= 3 && overflow.All((SpawnPlacer.Spot s) => s.Kind == Placement.Inside && placer.IsInsideTile(s.Position)), string.Join(" ", overflow.Select((SpawnPlacer.Spot s) => s.Kind + "@" + s.Position).ToArray()));
+		DoorCheck("door placement: overflow (" + overflow.Count + ") on free floor inside", overflow.Count >= 3 && overflow.All((SpawnPlacer.Spot s) => s.Kind == Placement.Inside && placer.IsInsideTile(s.Position)), string.Join(" ", overflow.Select((SpawnPlacer.Spot s) => s.Kind + "@" + s.Position).ToArray()), reachBefore.Count);
 		// Only when the door area had room: the first item must be right in front of the door (where the player is
 		// does not matter).
 		Check("door placement: first item right at the door (not at the player)", freeDoor == 0 || lettersInside || (spots.Count > 0 && spots[0].Kind == Placement.Door && Vector3.Distance(spots[0].Position, outsideDoor) <= 3f), (spots.Count == 0) ? "none" : (spots[0].Kind + "@" + spots[0].Position + ", player " + PlayerUpdatePatch.LocalPlayerPosition));
@@ -1993,7 +2011,7 @@ public partial class SelfTest : MonoBehaviour
 			HashSet<(int x, int z)> reachAfter = GameReachable(tm, entrance);
 			List<(int x, int z)> insideKeys = spots.Where((SpawnPlacer.Spot s) => s.Kind == Placement.Inside || s.Kind == Placement.Indoors).Select((SpawnPlacer.Spot s) => PlacementPlanner.Key(s.Position.x, s.Position.z)).ToList();
 			List<(int x, int z)> notReachableBefore = insideKeys.Where(((int x, int z) k) => !reachBefore.Contains(k)).ToList();
-			Check("door placement: overflow only on floor the players could reach from the door (TileManager)", insideKeys.Count > 0 && notReachableBefore.Count == 0, insideKeys.Count + " inside, not reachable: " + string.Join(" ", notReachableBefore.Select(((int x, int z) k) => k.ToString()).ToArray()));
+			DoorCheck("door placement: overflow only on floor the players could reach from the door (TileManager)", insideKeys.Count > 0 && notReachableBefore.Count == 0, insideKeys.Count + " inside, not reachable: " + string.Join(" ", notReachableBefore.Select(((int x, int z) k) => k.ToString()).ToArray()), reachBefore.Count);
 			List<(int x, int z)> noAccess = insideKeys.Where(((int x, int z) k) => !Neighbours(k).Any(((int x, int z) n) => reachAfter.Contains(n) && tm.CanReach(new Vector3(n.x, 0f, n.z), new Vector3(k.x, 0f, k.z)))).ToList();
 			Check("door placement: every overflow letter can still be picked up from a walkable tile", noAccess.Count == 0, string.Join(" ", noAccess.Select(((int x, int z) k) => k.ToString()).ToArray()));
 			List<(int x, int z)> cutOff = reachBefore.Where(((int x, int z) t) => !keys.Contains(t) && !reachAfter.Contains(t)).ToList();

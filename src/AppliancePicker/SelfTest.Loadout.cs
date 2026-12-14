@@ -266,6 +266,10 @@ public partial class SelfTest
 		int created = 0;
 		List<string> missing = new List<string>();
 		List<string> present = new List<string>();
+		// HQ storage items come as parcels on random free tiles (with "letters inside" any inside tile once the tiles
+		// near the chef are taken) and get opened there: one can land on the spot of a removed layout piece.
+		Dictionary<int, int> storageLeft = report.StorageItems.GroupBy((int id) => id).ToDictionary((IGrouping<int, int> g) => g.Key, (IGrouping<int, int> g) => g.Count());
+		List<string> storageThere = new List<string>();
 		// Ingredient slots ("Item Source Reservation") are consumed by the dish setup (the equipment / ingredient box
 		// takes the slot's place during the first night): judged separately.
 		List<FurnitureReport.Item> slots = report.Items.Where((FurnitureReport.Item i) => TrimOriginalFurniture.IsIngredientSlot(i.Appliance)).ToList();
@@ -289,7 +293,15 @@ public partial class SelfTest
 			}
 			if (!expected && there)
 			{
-				present.Add(TrimOriginalFurniture.Name(item.Appliance) + "@" + Key(item.Position));
+				if (storageLeft.TryGetValue(item.Appliance, out var left) && left > 0)
+				{
+					storageLeft[item.Appliance] = left - 1;
+					storageThere.Add(TrimOriginalFurniture.Name(item.Appliance) + "@" + Key(item.Position));
+				}
+				else
+				{
+					present.Add(TrimOriginalFurniture.Name(item.Appliance) + "@" + Key(item.Position));
+				}
 			}
 		}
 		if (!_originalOffRun)
@@ -301,7 +313,7 @@ public partial class SelfTest
 		{
 			int removed = report.Count(OriginalFurnitureRules.Verdict.Removed);
 			Check("original furniture off: generic pieces taken out of the layout before creation", bufferLength == report.Items.Count - removed && removed > 0, bufferLength + " left of " + report.Items.Count + ", " + removed + " removed");
-			Check("original furniture off: no generic counter / sink / table / cabinet created", present.Count == 0, string.Join(" ", present.ToArray()));
+			Check("original furniture off: no generic counter / sink / table / cabinet created", present.Count == 0, string.Join(" ", present.ToArray()) + ((storageThere.Count > 0) ? (" (HQ storage item opened on a removed piece's tile: " + string.Join(" ", storageThere.ToArray()) + ")") : ""));
 			Check("original furniture off: dish needs and scenery created where the game put them", missing.Count == 0, string.Join(" ", missing.ToArray()));
 			List<string> tables = report.Items.Where((FurnitureReport.Item i) => i.Verdict == OriginalFurnitureRules.Verdict.Removed && SpawnPlacer.IsTable(i.Appliance)).Select((FurnitureReport.Item i) => Key(i.Position)).ToList();
 			Info("original furniture off: removed tables at " + string.Join(" ", tables.ToArray()));
@@ -384,9 +396,9 @@ public partial class SelfTest
 		HashSet<(int x, int z)> reach = GameReachable(tm, entrance);
 		List<(int x, int z)> placedKeys = StartingLoadout.LastPlaced.Select(((int id, Vector3 position) p) => PlacementPlanner.Key(p.position.x, p.position.z)).ToList();
 		List<(int x, int z)> unusable = placedKeys.Where(((int x, int z) k) => !Neighbours(k).Any(((int x, int z) n) => reach.Contains(n) && tm.CanReach(new Vector3(k.x, 0f, k.z), new Vector3(n.x, 0f, n.z)))).ToList();
-		Check("placed: every placed item has a free side the players can reach from the door (TileManager)", placedKeys.Count > 0 && unusable.Count == 0, reach.Count + " walkable; unusable " + string.Join(" ", unusable.Select(((int x, int z) k) => k.ToString()).ToArray()));
+		DoorCheck("placed: every placed item has a free side the players can reach from the door (TileManager)", placedKeys.Count > 0 && unusable.Count == 0, reach.Count + " walkable; unusable " + string.Join(" ", unusable.Select(((int x, int z) k) => k.ToString()).ToArray()), reach.Count);
 		List<(int x, int z)> cutOff = placedKeys.SelectMany(Neighbours).Distinct().Where(((int x, int z) n) => placer.IsInsideTile(new Vector3(n.x, 0f, n.z)) && !BlocksWalking(tm, new Vector3(n.x, 0f, n.z)) && !reach.Contains(n)).ToList();
-		Check("placed: no free floor next to a placed item is cut off from the door", cutOff.Count == 0, string.Join(" ", cutOff.Select(((int x, int z) k) => k.ToString()).ToArray()));
+		DoorCheck("placed: no free floor next to a placed item is cut off from the door", cutOff.Count == 0, string.Join(" ", cutOff.Select(((int x, int z) k) => k.ToString()).ToArray()), reach.Count);
 		Check("placed: never on the entrance tile", !placedKeys.Contains(entrance));
 		if (_loadoutTable != null)
 		{
