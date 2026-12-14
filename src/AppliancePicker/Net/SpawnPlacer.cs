@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using AppliancePicker.Logic;
 using Kitchen;
 using Kitchen.Layouts;
@@ -21,8 +22,14 @@ namespace AppliancePicker.Net;
 /// hatch (HasFeature), next to a table (like the shop's FindTile) or on the entrance tile, only where the players can
 /// reach it from the entrance, never where it would cut off the door, a corridor or a room (FloorGraph.CanTake) and
 /// never on the last free side of an appliance or chair (FloorGraph.CutsOffAccess).</item>
-/// <item>Outside: last resort, the nearest free outdoor tile around the game's own fallback tile, away from the door
-/// lane, only inside the area the game itself delivers to (bounds plus the two rows in front).</item>
+/// <item>Stacked: the door area and the inside are full (e.g. a big starting loadout): the items are stacked on the
+/// post rows in front of the door, always on the lowest stack (even heights), only on tiles that hold nothing but
+/// blueprint letters / blueprints / decor rolls (never a parcel: it turns into furniture where it lies), never on a
+/// wall, furniture, the door lane or a player, only where the players can walk up (StackTiles). Nothing is ever
+/// dropped; the players open / take a stack one item at a time.</item>
+/// <item>Outside: safety net when not even one stack tile exists: stacked the same way on outdoor tiles around the
+/// game's own fallback tile, away from the door lane, inside the area the game itself delivers to; with none of
+/// those either, on the game's fallback tile itself.</item>
 /// </list>
 /// Without a restaurant door (HQ) the nearest free tile the player can walk to (same room graph) is used. A tile is
 /// free when the game's tile manager has no occupant there, it has no wall feature, and no appliance / letter /
@@ -50,6 +57,8 @@ public partial class SpawnPlacer : GenericSystemBase, IModSystem
 
 	private EntityQuery _kitchen;
 
+	private EntityQuery _players;
+
 	protected override void Initialise()
 	{
 		base.Initialise();
@@ -71,6 +80,7 @@ public partial class SpawnPlacer : GenericSystemBase, IModSystem
 		});
 		_tables = GetEntityQuery(new QueryHelper().All(typeof(CApplianceTable), typeof(CPosition)));
 		_kitchen = GetEntityQuery(typeof(SKitchenMarker));
+		_players = GetEntityQuery(typeof(CPlayer), typeof(CPosition));
 	}
 
 	protected override void OnUpdate()
@@ -104,7 +114,7 @@ public partial class SpawnPlacer : GenericSystemBase, IModSystem
 			return spots;
 		}
 		base.TileManager.InvalidateTileCache();
-		Scan(out HashSet<(int x, int z)> occupied, out HashSet<(int x, int z)> blocking);
+		Scan(out HashSet<(int x, int z)> occupied, out HashSet<(int x, int z)> blocking, out Dictionary<(int x, int z), int> portable, out HashSet<(int x, int z)> fixedItems);
 		bool hasDoor = HasDoor;
 		PlacementPlanner planner = null;
 		Func<(int x, int z), bool> isFree = (t) => !occupied.Contains(t) && IsFreeTile(t);
@@ -119,6 +129,10 @@ public partial class SpawnPlacer : GenericSystemBase, IModSystem
 			// must not take the last free side of an appliance or a chair.
 			Vector3 door = GetFrontDoor();
 			(int x, int z) entrance = PlacementPlanner.Key(door.x, door.z);
+			// Never on a tile a player stands on (an item there could trap them).
+			HashSet<(int x, int z)> players = Occupied(_players);
+			Func<(int x, int z), bool> isFreeOccupancy = isFree;
+			isFree = (t) => isFreeOccupancy(t) && !players.Contains(t);
 			Func<(int x, int z), bool> isFreeOutside = isFree;
 			// Furniture, and the items this batch already placed (letters must stay reachable too).
 			Func<(int x, int z), bool> isItem = (t) => blocking.Contains(t) || planner.IsTaken(t);
@@ -149,6 +163,10 @@ public partial class SpawnPlacer : GenericSystemBase, IModSystem
 		if (hasDoor)
 		{
 			AddDoorStages(planner, occupied, keepBookingDeskTile);
+			// Door area and inside full: stack on the tiles in front of the door, lowest stack first. Backup (no
+			// stack tile at all, e.g. parcels or furniture on every post tile): outdoor tiles in the delivery area.
+			planner.Stack(Placement.Stacked, () => StackTiles(portable, fixedItems, blocking, floor));
+			planner.Stack(Placement.Outside, () => OutsideStackTiles(portable, fixedItems));
 		}
 		else
 		{
@@ -162,7 +180,8 @@ public partial class SpawnPlacer : GenericSystemBase, IModSystem
 				Kind = kind
 			});
 		}
-		// Nothing free anywhere (should not happen): stack on the last resort instead of losing the item.
+		// No stack tile at all (every tile in front of the door and around it holds furniture; should not happen)
+		// or no door: stack on the game's last-resort tile instead of losing the item.
 		Vector3 last = hasDoor ? GetFallbackTile() : new Vector3(Mathf.Round(near.x), 0f, Mathf.Round(near.z));
 		while (spots.Count < count)
 		{
@@ -173,6 +192,167 @@ public partial class SpawnPlacer : GenericSystemBase, IModSystem
 			});
 		}
 		return spots;
+	}
+
+	/// <summary>
+	/// Tiles a blueprint may be stacked on once the door area and the inside are full: the game's two post rows in
+	/// front of the restaurant (without the door lane and the reroll / practice / nameplate tiles), nearest to the
+	/// door first, each with the number of blueprint letters / blueprints / decor rolls already on it. Never a tile with a wall /
+	/// door feature, never one with anything else on it (furniture, markers, the game's place-over tiles), and only
+	/// tiles the players can walk up to from the front door (a free outdoor neighbour reachable from the door).
+	/// Never a tile a player stands on. A stack only grows where letters already lie, so it cannot block a path.
+	/// </summary>
+	private List<((int x, int z) tile, int height)> StackTiles(Dictionary<(int x, int z), int> portable, HashSet<(int x, int z)> fixedItems, HashSet<(int x, int z)> blocking, Dictionary<(int x, int z), CLayoutRoomTile> floor)
+	{
+		List<((int x, int z) tile, int height)> result = new List<((int x, int z) tile, int height)>();
+		Bounds bounds = base.Bounds;
+		if (bounds.size.x < 0.5f)
+		{
+			return result;
+		}
+		Vector3 outside = GetFrontDoor(get_external_tile: true);
+		(int x, int z) outsideKey = PlacementPlanner.Key(outside.x, outside.z);
+		(int x, int z)[] skip = new (int x, int z)[3]
+		{
+			PlacementPlanner.Key(GetRerollTile().x, GetRerollTile().z),
+			PlacementPlanner.Key(GetPracticeTile().x, GetPracticeTile().z),
+			PlacementPlanner.Key(GetNameplateTile().x, GetNameplateTile().z)
+		};
+		// Blueprint letters / blueprints can be opened and carried away, so only furniture and parcels block the way.
+		HashSet<(int x, int z)> fixedBlocking = new HashSet<(int x, int z)>(blocking.Where(fixedItems.Contains));
+		HashSet<(int x, int z)> reach = OutdoorReachable(outsideKey, bounds, fixedBlocking, floor);
+		// Never where a player stands (an empty post tile could still be one).
+		HashSet<(int x, int z)> players = Occupied(_players);
+		foreach ((int x, int z) key in PlacementPlanner.FrontRows(bounds.min.x, bounds.max.x, outsideKey, skip))
+		{
+			Vector3 position = new Vector3(key.x, 0f, key.z);
+			CLayoutRoomTile tile = base.TileManager.GetTile(position);
+			if (tile.HasFeature || LayoutHelpers.IsInside(tile.Type) || fixedItems.Contains(key) || players.Contains(key))
+			{
+				continue;
+			}
+			Entity occupant = base.TileManager.GetOccupant(position);
+			if (occupant != default(Entity) && !IsStackable(base.EntityManager, occupant))
+			{
+				continue;
+			}
+			bool reachable = reach.Count <= 1;
+			for (int i = 0; i < Steps.Length && !reachable; i++)
+			{
+				(int x, int z) from = (key.x + Steps[i].x, key.z + Steps[i].z);
+				reachable = reach.Contains(from) && OutdoorStep(floor, from, key);
+			}
+			if (!reachable)
+			{
+				continue;
+			}
+			portable.TryGetValue(key, out int height);
+			result.Add((key, height));
+		}
+		return result;
+	}
+
+	private static readonly (int x, int z)[] Steps = new (int x, int z)[4]
+	{
+		(1, 0),
+		(-1, 0),
+		(0, 1),
+		(0, -1)
+	};
+
+	/// <summary>
+	/// Outdoor tiles the players can walk to from the outside door tile without moving furniture (letters and
+	/// blueprints on the way can be picked up), in a box around the front of the lot (the post rows plus two rows
+	/// beyond). Walls only exist between room tiles (garden fences); plain outdoor tiles are open.
+	/// </summary>
+	private HashSet<(int x, int z)> OutdoorReachable((int x, int z) start, Bounds bounds, HashSet<(int x, int z)> blocking, Dictionary<(int x, int z), CLayoutRoomTile> floor)
+	{
+		int minX = Mathf.FloorToInt(bounds.min.x) - 2;
+		int maxX = Mathf.CeilToInt(bounds.max.x) + 2;
+		int minZ = start.z - 3;
+		int maxZ = start.z;
+		HashSet<(int x, int z)> seen = new HashSet<(int x, int z)> { start };
+		Queue<(int x, int z)> queue = new Queue<(int x, int z)>();
+		queue.Enqueue(start);
+		while (queue.Count > 0)
+		{
+			(int x, int z) tile = queue.Dequeue();
+			foreach ((int x, int z) step in Steps)
+			{
+				(int x, int z) next = (tile.x + step.x, tile.z + step.z);
+				if (next.x < minX || next.x > maxX || next.z < minZ || next.z > maxZ || seen.Contains(next) || blocking.Contains(next))
+				{
+					continue;
+				}
+				CLayoutRoomTile room = base.TileManager.GetTile(new Vector3(next.x, 0f, next.z));
+				if (LayoutHelpers.IsInside(room.Type) || room.HasFeature || !OutdoorStep(floor, tile, next))
+				{
+					continue;
+				}
+				seen.Add(next);
+				queue.Enqueue(next);
+			}
+		}
+		return seen;
+	}
+
+	/// <summary>No wall between two neighbouring outdoor tiles: room tiles (garden) know their walls, plain ground has none.</summary>
+	private static bool OutdoorStep(Dictionary<(int x, int z), CLayoutRoomTile> floor, (int x, int z) a, (int x, int z) b)
+	{
+		if (floor.TryGetValue(a, out var from))
+		{
+			return from.Reachability[b.x - a.x, b.z - a.z];
+		}
+		if (floor.TryGetValue(b, out var to))
+		{
+			return to.Reachability[a.x - b.x, a.z - b.z];
+		}
+		return true;
+	}
+
+	/// <summary>
+	/// Blueprint letters, opened blueprints and decor rolls: several may share a tile, opening / buying / taking one
+	/// never puts furniture there (a bought blueprint goes into the buyer's hands). Not parcels (CLetterAppliance /
+	/// CLetterIngredient): opening one creates its appliance on its own tile, so nothing may be stacked with it.
+	/// </summary>
+	public static bool IsStackable(EntityManager em, Entity entity)
+	{
+		return em.HasComponent<CLetterBlueprint>(entity) || em.HasComponent<CApplianceBlueprint>(entity) || em.HasComponent<CApplyDecor>(entity);
+	}
+
+	/// <summary>
+	/// Backup stack tiles (only used when StackTiles has none): outdoor tiles around the game's fallback tile in the
+	/// delivery area, away from the door lane (OutsideTiles), without a wall / door feature, furniture, a parcel or a
+	/// player, nearest first, each with its current stack height.
+	/// </summary>
+	private List<((int x, int z) tile, int height)> OutsideStackTiles(Dictionary<(int x, int z), int> portable, HashSet<(int x, int z)> fixedItems)
+	{
+		List<((int x, int z) tile, int height)> result = new List<((int x, int z) tile, int height)>();
+		HashSet<(int x, int z)> players = Occupied(_players);
+		foreach ((int x, int z) key in OutsideTiles(GetFrontDoor()))
+		{
+			Vector3 position = new Vector3(key.x, 0f, key.z);
+			if (fixedItems.Contains(key) || players.Contains(key) || base.TileManager.GetTile(position).HasFeature)
+			{
+				continue;
+			}
+			Entity occupant = base.TileManager.GetOccupant(position);
+			if (occupant != default(Entity) && !IsStackable(base.EntityManager, occupant))
+			{
+				continue;
+			}
+			portable.TryGetValue(key, out int height);
+			result.Add((key, height));
+		}
+		return result;
+	}
+
+	/// <summary>Self-test: the tiles blueprints would be stacked on right now, with their current heights.</summary>
+	public List<((int x, int z) tile, int height)> CurrentStackTiles()
+	{
+		base.TileManager.InvalidateTileCache();
+		Scan(out _, out HashSet<(int x, int z)> blocking, out Dictionary<(int x, int z), int> portable, out HashSet<(int x, int z)> fixedItems);
+		return HasDoor ? StackTiles(portable, fixedItems, blocking, Floor()) : new List<((int x, int z) tile, int height)>();
 	}
 
 	/// <summary>Free door-area tiles right now (self-test: how many spawns it takes to overflow inside).</summary>
@@ -248,7 +428,7 @@ public partial class SpawnPlacer : GenericSystemBase, IModSystem
 		// With "letters inside" the game's own list is near the players and shuffled: keep its order.
 		planner.Add(lettersInside ? Placement.Indoors : Placement.Door, () => lettersInside ? postKeys : PlacementPlanner.ByDistance(postKeys, outsideDoor.x, outsideDoor.z));
 		planner.Add(Placement.Inside, () => InsideTiles(door));
-		planner.Add(Placement.Outside, () => OutsideTiles(door));
+		// No separate "outside" stage: once the door area and the inside are full, items are stacked at the door.
 	}
 
 	/// <summary>Every tile of the restaurant's rooms (inside, entrance, garden): the walkable graph.</summary>
@@ -338,8 +518,18 @@ public partial class SpawnPlacer : GenericSystemBase, IModSystem
 	/// </summary>
 	private void Scan(out HashSet<(int x, int z)> occupied, out HashSet<(int x, int z)> blocking)
 	{
+		Scan(out occupied, out blocking, out _, out _);
+	}
+
+	/// <param name="portable">Per tile: how many blueprint letters / blueprints / decor rolls lie there (stack heights).</param>
+	/// <param name="fixedItems">Tiles with anything else on them (furniture, parcels, markers): never stacked on, and
+	/// they block the way to a stack.</param>
+	private void Scan(out HashSet<(int x, int z)> occupied, out HashSet<(int x, int z)> blocking, out Dictionary<(int x, int z), int> portable, out HashSet<(int x, int z)> fixedItems)
+	{
 		occupied = new HashSet<(int x, int z)>();
 		blocking = new HashSet<(int x, int z)>();
+		portable = new Dictionary<(int x, int z), int>();
+		fixedItems = new HashSet<(int x, int z)>();
 		EntityManager em = base.EntityManager;
 		using NativeArray<Entity> entities = _items.ToEntityArray(Allocator.Temp);
 		foreach (Entity entity in entities)
@@ -350,6 +540,15 @@ public partial class SpawnPlacer : GenericSystemBase, IModSystem
 			if (!em.HasComponent<CAllowPlacingOver>(entity) && LayerOf(em, entity) == OccupancyLayer.Default)
 			{
 				blocking.Add(key);
+			}
+			if (IsStackable(em, entity))
+			{
+				portable.TryGetValue(key, out int n);
+				portable[key] = n + 1;
+			}
+			else
+			{
+				fixedItems.Add(key);
 			}
 		}
 	}

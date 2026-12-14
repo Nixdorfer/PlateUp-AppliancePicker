@@ -216,6 +216,12 @@ public partial class SelfTest : MonoBehaviour
 			Finish();
 			yield break;
 		}
+		if (StackOnly)
+		{
+			yield return StackOnlyRun();
+			Finish();
+			yield break;
+		}
 		Locale originalLocale = Localisation.CurrentLocale;
 		bool originalPrice = NativeMenu.SpawnAtOriginalPrice;
 		Step("pure rules", PureChecks);
@@ -1587,6 +1593,7 @@ public partial class SelfTest : MonoBehaviour
 			}
 		}
 		yield return DoorPlacementChecks();
+		yield return StackChecks();
 		if (!InRestaurant(out em))
 		{
 			Skip("request channel loop-back", "left the restaurant");
@@ -1851,9 +1858,9 @@ public partial class SelfTest : MonoBehaviour
 				Check("letters inside: never on an occupied tile (TileManager)", keys.All(((int x, int z) k) => tm.GetOccupant(new Vector3(k.x, 0f, k.z)) == default(Entity)));
 				DoorCheck("letters inside: only floor the players can walk to from the door (TileManager)", reach.Count > 1 && keys.All(reach.Contains), reach.Count + " walkable; not: " + string.Join(" ", keys.Where(((int x, int z) k) => !reach.Contains(k)).Select(((int x, int z) k) => k.ToString()).ToArray()), reach.Count);
 			});
-			// With letters outside, the two delivery rows in front ARE the door tiles: the outside stage only gets
-			// tiles of its own when letters go inside, so the fallback is checked here.
-			Step("outside fallback", delegate
+			// With letters outside, the two delivery rows in front ARE the door tiles: with letters inside the
+			// overflow after the door / inside stages lands on them (stacked), so it is checked here.
+			Step("overflow fallback", delegate
 			{
 				OutsideFallbackChecks(placer);
 			});
@@ -2034,9 +2041,9 @@ public partial class SelfTest : MonoBehaviour
 	}
 
 	/// <summary>
-	/// Plans (without spawning) more items than the door area and the free floor inside can take: the rest must go
-	/// outside, one per tile, only on tiles the game itself would deliver to (TileManager.IsSuitableEmptyTile without
-	/// allow_oob: the lot's bounds plus the two rows in front), never inside and never in the door lane.
+	/// Plans (without spawning) more items than the door area and the free floor inside can take, with "letters
+	/// inside" on: the rest is no longer scattered outside but stacked on the post rows in front of the door (round
+	/// robin, so empty post-row tiles are used first), never inside, never in the door lane, never on furniture.
 	/// </summary>
 	private void OutsideFallbackChecks(SpawnPlacer placer)
 	{
@@ -2045,22 +2052,16 @@ public partial class SelfTest : MonoBehaviour
 		(int x, int z) doorKey = PlacementPlanner.Key(door.x, door.z);
 		int count = placer.FreeDoorTiles() + tm.InteriorTileCount() + 30;
 		List<SpawnPlacer.Spot> plan = placer.Plan(count, PlayerUpdatePatch.LocalPlayerPosition);
-		List<(int x, int z)> outside = plan.Where((SpawnPlacer.Spot s) => s.Kind == Placement.Outside).Select((SpawnPlacer.Spot s) => PlacementPlanner.Key(s.Position.x, s.Position.z)).ToList();
-		(int x, int z) lastResort = PlacementPlanner.Key(door.x, door.z - 2f);
-		List<(int x, int z)> distinct = outside.Distinct().Where(((int x, int z) k) => k != lastResort).ToList();
+		int stackTiles = placer.CurrentStackTiles().Count;
+		List<(int x, int z)> stacked = plan.Where((SpawnPlacer.Spot s) => s.Kind == Placement.Stacked).Select((SpawnPlacer.Spot s) => PlacementPlanner.Key(s.Position.x, s.Position.z)).ToList();
+		HashSet<(int x, int z)> rows = FrontRowSet(placer);
 		Bounds b = placer.LotBounds;
-		Info("outside fallback: planned " + count + " (" + string.Join(", ", PlacementPlanner.Summarise(plan.Select((SpawnPlacer.Spot s) => s.Kind)).Select(((Placement kind, int count) p) => p.kind + " " + p.count).ToArray()) + "), " + distinct.Count + " distinct outside tiles, lot bounds " + b.min + " .. " + b.max + ": " + string.Join(" ", distinct.Select(((int x, int z) k) => k.x + "," + k.z).ToArray()));
-		Check("outside fallback: used once the door area and the inside are full", distinct.Count > 0, distinct.Count + " outside tiles");
-		List<(int x, int z)> unsuitable = distinct.Where(((int x, int z) k) => !tm.IsSuitableEmptyTile(new Vector3(k.x, 0f, k.z))).ToList();
-		Check("outside fallback: only tiles the game itself delivers to (IsSuitableEmptyTile, vanilla bounds)", unsuitable.Count == 0, string.Join(" ", unsuitable.Select(((int x, int z) k) => k.ToString()).ToArray()));
-		List<(int x, int z)> oob = distinct.Where(((int x, int z) k) => !PlacementPlanner.InDeliveryBounds(k, b.min.x, b.min.z, b.max.x, b.max.z)).ToList();
-		Check("outside fallback: within the lot bounds plus the two rows in front", oob.Count == 0, string.Join(" ", oob.Select(((int x, int z) k) => k.ToString()).ToArray()));
-		List<(int x, int z)> wrong = distinct.Where(((int x, int z) k) => placer.IsInsideTile(new Vector3(k.x, 0f, k.z)) || PlacementPlanner.InDoorLane(k, doorKey)).ToList();
-		Check("outside fallback: never inside, never in the door lane", wrong.Count == 0, string.Join(" ", wrong.Select(((int x, int z) k) => k.ToString()).ToArray()));
-		List<(int x, int z)> taken = distinct.Where(((int x, int z) k) => tm.GetOccupant(new Vector3(k.x, 0f, k.z)) != default(Entity)).ToList();
-		Check("outside fallback: never on an occupied tile (TileManager)", taken.Count == 0, string.Join(" ", taken.Select(((int x, int z) k) => k.ToString()).ToArray()));
-		int stacked = outside.Count(((int x, int z) k) => k == lastResort);
-		Info("outside fallback: " + stacked + " item(s) would share the last-resort tile (every free tile used up)");
+		Info("overflow fallback: planned " + count + " (" + string.Join(", ", PlacementPlanner.Summarise(plan.Select((SpawnPlacer.Spot s) => s.Kind)).Select(((Placement kind, int count) p) => p.kind + " " + p.count).ToArray()) + "), " + stacked.Distinct().Count() + " stack tiles used of " + stackTiles + ", lot bounds " + b.min + " .. " + b.max);
+		Check("overflow fallback: all " + count + " planned, nothing scattered outside, the rest stacked at the door", plan.Count == count && stacked.Count > 0 && (stackTiles == 0 || plan.All((SpawnPlacer.Spot s) => s.Kind != Placement.Outside)), plan.Count + " planned, " + stacked.Count + " stacked, " + stackTiles + " stack tiles");
+		List<(int x, int z)> wrong = stacked.Distinct().Where(((int x, int z) k) => !rows.Contains(k) || placer.IsInsideTile(new Vector3(k.x, 0f, k.z)) || PlacementPlanner.InDoorLane(k, doorKey) || tm.GetTile(new Vector3(k.x, 0f, k.z)).HasFeature).ToList();
+		Check("overflow fallback: stacks only on the post rows (never inside, never in the door lane, no wall)", wrong.Count == 0, string.Join(" ", wrong.Select(((int x, int z) k) => k.ToString()).ToArray()));
+		List<(int x, int z)> onFixed = stacked.Distinct().Where(((int x, int z) k) => { Entity o = tm.GetOccupant(new Vector3(k.x, 0f, k.z)); return o != default(Entity) && !SpawnPlacer.IsStackable(tm.EntityManager, o); }).ToList();
+		Check("overflow fallback: never on furniture / parcels (TileManager)", onFixed.Count == 0, string.Join(" ", onFixed.Select(((int x, int z) k) => k.ToString()).ToArray()));
 	}
 
 	/// <summary>Hob letters and blueprints lying on the given tiles that were not there before (test items).</summary>
@@ -2264,7 +2265,7 @@ public partial class SelfTest : MonoBehaviour
 	private IEnumerator LoadoutToastChecks()
 	{
 		Dictionary<int, int> got = StartingLoadout.LastProvided;
-		Placement[] kinds = new Placement[5] { Placement.Door, Placement.Inside, Placement.Indoors, Placement.Outside, Placement.Placed };
+		Placement[] kinds = new Placement[6] { Placement.Door, Placement.Inside, Placement.Indoors, Placement.Outside, Placement.Placed, Placement.Stacked };
 		// Items announced for one blueprint (sum of the ×N), and in how many toasts.
 		Func<KeyValuePair<int, int>, (int items, int toasts)> matches = delegate(KeyValuePair<int, int> item)
 		{

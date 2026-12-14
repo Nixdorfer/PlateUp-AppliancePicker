@@ -117,6 +117,7 @@ public class SpawnToast : MonoBehaviour
 			Placement.Inside => L10n.T("(inside, the door area is full)"),
 			Placement.Indoors => L10n.T("(inside)"),
 			Placement.Outside => L10n.T("(outside, no free tile left near the door)"),
+			Placement.Stacked => L10n.T("(stacked at the door, no free tile left)"),
 			_ => (nextTo == null) ? L10n.T("(next to you)") : ((nextTo.Length == 0) ? L10n.T("(next to another player)") : L10n.F("(next to {0})", nextTo))
 		};
 		return head + " " + where;
