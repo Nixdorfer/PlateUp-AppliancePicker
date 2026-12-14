@@ -29,7 +29,7 @@ public static class FreeBuyText
 		["Waiting for: {0}"] = "等待：{0}",
 		["Player"] = "玩家",
 		["Cancel"] = "取消",
-		["The letters spawn when everyone is ready. Changing the cart clears every ready."] = "所有人就绪后生成蓝图信件。修改购物车会取消所有人的就绪。",
+		["The letters spawn when everyone is ready. Changing the cart clears every ready."] = "所有人就绪后生成蓝图信件。\n修改购物车会取消所有人的就绪。",
 		["Your cart is empty. Click + on a blueprint, click again for more copies."] = "购物车是空的。点击蓝图上的 + 加入，多次点击可购买多张。",
 		["Adding to the cart and Ready are free. The letters arrive at the door; each blueprint is then bought at its price, as usual."] = "加入购物车和就绪都是免费的。蓝图信件会出现在门口，之后照常按价格购买每张蓝图。",
 		["Waiting for the game's popup / card choice…"] = "请先完成游戏的弹窗 / 卡牌选择…",

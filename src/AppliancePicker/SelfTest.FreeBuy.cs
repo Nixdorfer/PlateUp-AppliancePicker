@@ -352,6 +352,8 @@ public partial class SelfTest
 			window.TestRenderPictures();
 			yield return null;
 			yield return CaptureCanvas(window.RootObject.GetComponent<Canvas>(), "freebuy_" + tag + "_" + t);
+			int readySize = window.ReadyInfoBestFitSize();
+			Check("night shop " + tag + ": ready info at full size, not shrunk (" + t + ")", readySize >= window.ReadyInfoMaxSize, "size " + readySize + " of " + window.ReadyInfoMaxSize);
 		}
 		SetLocale(locale);
 		yield return null;

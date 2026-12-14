@@ -1208,6 +1208,23 @@ public class FreeBuyWindow : MonoBehaviour
 
 	internal string ReadyInfo => (_readyInfo != null) ? _readyInfo.text : "";
 
+	/// <summary>Font size best fit picks for the ready info (reference units). Below the max size = the text did not fit
+	/// (uGUI does not wrap CJK without spaces, so a long Chinese sentence shrinks the whole block).</summary>
+	internal int ReadyInfoBestFitSize()
+	{
+		if (_readyInfo == null)
+		{
+			return 0;
+		}
+		TextGenerationSettings settings = _readyInfo.GetGenerationSettings(_readyInfo.rectTransform.rect.size);
+		settings.scaleFactor = 1f;
+		TextGenerator generator = new TextGenerator();
+		generator.Populate(_readyInfo.text, settings);
+		return generator.fontSizeUsedForBestFit;
+	}
+
+	internal int ReadyInfoMaxSize => (_readyInfo != null) ? _readyInfo.resizeTextMaxSize : 0;
+
 	internal string TitleText => (_title != null) ? _title.text : "";
 
 	internal string TotalText => (_total != null) ? _total.text : "";
