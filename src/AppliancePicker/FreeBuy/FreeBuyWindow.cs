@@ -18,8 +18,9 @@ namespace AppliancePicker.FreeBuy;
 /// <summary>
 /// The night shop window (Unity UI, same look as the F6 picker). Left: a grid of tonight's blueprints with picture,
 /// name, letter price and "+"; right: the shared cart with − / + / × per blueprint, the total price (information only)
-/// and who is ready. Bottom: Cancel (close, not ready) and Ready (toggles). Opens by itself for every player when the
-/// night's session starts; while it is still open for the night it can be reopened from the F6 picker's sidebar.
+/// and who is ready. Bottom: Cancel (close, not ready) and Ready (toggles; labelled Skip while the shared cart is
+/// empty: everyone ready on an empty cart closes the shop and spawns nothing). Opens by itself for every player when the
+/// night's session starts (also on a night loaded from a save); while it is still open for the night it can be reopened from the F6 picker's sidebar.
 /// Game input is blocked while it is open (InputBlocker); controllers (and the keyboard's menu keys) drive it through
 /// the game's menu actions instead: D-pad / stick choose a blueprint, A adds, X removes one copy, Start toggles Ready,
 /// B closes (see <see cref="OnMenuInput" />).
@@ -478,7 +479,7 @@ public class FreeBuyWindow : MonoBehaviour
 		_cartContent.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
 		_cartEmpty = MakeText(cart, "Empty", 20f, 110f, CartWidth - 40f, 160f, 16, TextAnchor.MiddleCenter);
 		_cartEmpty.color = new Color(1f, 1f, 1f, 0.65f);
-		_cartEmpty.text = FreeBuyText.T("Your cart is empty. Click + on a blueprint, click again for more copies.");
+		_cartEmpty.text = FreeBuyText.T("Your cart is empty. Click + on a blueprint, click again for more copies. Need nothing tonight? Press Skip.");
 		_total = MakeText(cart, "Total", 12f, 348f, CartWidth - 24f, 30f, 17, TextAnchor.MiddleLeft);
 		_total.color = Gold;
 		_total.resizeTextForBestFit = true;
@@ -583,15 +584,16 @@ public class FreeBuyWindow : MonoBehaviour
 		{
 			// Our Ready was for an older cart (refused), or the cart changed after it (every ready is cleared).
 			_readySentStamp = 0;
-			ShowMessage(FreeBuyText.T("The cart changed: check it and press Ready again."));
+			ShowMessage(FreeBuyText.T(FreeBuyLabels.CartChanged(state.CartTotal == 0)));
 		}
-		string readyKey = string.Join(",", state.Present.Select((int m) => m.ToString()).ToArray()) + "|" + string.Join(",", state.Ready.Select((int m) => m.ToString()).ToArray()) + "|" + state.Blocked + "|" + Localisation.CurrentLocale;
+		string readyKey = string.Join(",", state.Present.Select((int m) => m.ToString()).ToArray()) + "|" + string.Join(",", state.Ready.Select((int m) => m.ToString()).ToArray()) + "|" + state.Blocked + "|" + (state.CartTotal == 0) + "|" + Localisation.CurrentLocale;
 		if (fresh || readyKey != _readyKey)
 		{
 			_readyKey = readyKey;
 			bool me = state.IsReady(FreeBuyNet.LocalMachine);
 			string counts = state.ReadyCount + "/" + state.Present.Count;
-			_readyText.text = me ? FreeBuyText.F("★ Ready {0}", counts) : FreeBuyText.F("Ready {0}", counts);
+			// "Skip" while the shared cart is empty, "Ready" otherwise; any cart change clears every ready anyway.
+			_readyText.text = FreeBuyText.F(FreeBuyLabels.ReadyButton(state.CartTotal == 0, me), counts);
 			_readyBackground.color = state.Blocked ? Grey : (me ? Lime : Teal);
 			_readyButton.interactable = !state.Blocked;
 			_readyInfo.text = ReadyText(state);
@@ -599,7 +601,7 @@ public class FreeBuyWindow : MonoBehaviour
 		string status = (Time.unscaledTime < _messageUntil) ? _message : (state.Blocked ? FreeBuyText.T("Waiting for the game's popup / card choice…") : FreeBuyText.T("Adding to the cart and Ready are free. The letters arrive at the door; each blueprint is then bought at its price, as usual."));
 		if (ShowControllerHint)
 		{
-			status = status + "\n" + FreeBuyText.T("Controller: D-pad choose · A add · X remove one · Start Ready · B close");
+			status = status + "\n" + FreeBuyText.T("Controller: D-pad choose · A add · X remove one · Start Ready/Skip · B close");
 		}
 		if (_status.text != status)
 		{

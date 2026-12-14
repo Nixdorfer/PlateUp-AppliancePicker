@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text.Json;
 using AppliancePicker.Logic;
@@ -24,7 +25,86 @@ public static class FreeBuyTests
 		SessionTests();
 		ReadyStampTests();
 		CompletedNightTests();
+		LoadedNightTests();
+		SkipTests();
 		StateTests();
+	}
+
+	/// <summary>A restaurant entered at night (a save loaded, the day restarted) opens the shop by itself in free-purchase mode.</summary>
+	private static void LoadedNightTests()
+	{
+		LoadedNightOpener o = new LoadedNightOpener();
+		Check("loaded: nothing pending before an entry", !o.Pending && !o.Step(night: true, daytime: false, dayKnown: true, 3, freePurchase: true, hasSession: false, nightDone: false));
+		o.Entered();
+		Check("loaded: a loaded night (day >= 1, free purchase) opens the shop", o.Pending && o.Step(night: true, daytime: false, dayKnown: true, 3, freePurchase: true, hasSession: false, nightDone: false) && !o.Pending);
+		Check("loaded: decided once per entry", !o.Step(night: true, daytime: false, dayKnown: true, 3, freePurchase: true, hasSession: false, nightDone: false));
+		o.Entered();
+		bool waitMarkers = !o.Step(night: false, daytime: false, dayKnown: false, 0, freePurchase: true, hasSession: false, nightDone: false) && o.Pending;
+		bool waitDay = !o.Step(night: true, daytime: false, dayKnown: false, 0, freePurchase: true, hasSession: false, nightDone: false) && o.Pending;
+		Check("loaded: waits for the loaded world's night / day markers and SDay", waitMarkers && waitDay && o.Step(night: true, daytime: false, dayKnown: true, 4, freePurchase: true, hasSession: false, nightDone: false));
+		o.Entered();
+		for (int i = 0; i < LoadedNightOpener.MaxWaitFrames; i++)
+		{
+			o.Step(night: false, daytime: false, dayKnown: true, 4, freePurchase: true, hasSession: false, nightDone: false);
+		}
+		Check("loaded: gives up after MaxWaitFrames without a marker", !o.Pending && !o.Step(night: true, daytime: false, dayKnown: true, 4, freePurchase: true, hasSession: false, nightDone: false));
+		o.Entered();
+		Check("loaded: entered in the day -> no shop (and nothing pending afterwards)", !o.Step(night: false, daytime: true, dayKnown: true, 4, freePurchase: true, hasSession: false, nightDone: false) && !o.Pending && !o.Step(night: true, daytime: false, dayKnown: true, 4, freePurchase: true, hasSession: false, nightDone: false));
+		o.Entered();
+		Check("loaded: the run's first night (day 0, new run) -> no shop", !o.Step(night: true, daytime: false, dayKnown: true, 0, freePurchase: true, hasSession: false, nightDone: false) && !o.Pending);
+		o.Entered();
+		Check("loaded: random mode -> no shop", !o.Step(night: true, daytime: false, dayKnown: true, 3, freePurchase: false, hasSession: false, nightDone: false) && !o.Pending);
+		o.Entered();
+		Check("loaded: a session already started (the roll was skipped) -> no second one", !o.Step(night: true, daytime: false, dayKnown: true, 3, freePurchase: true, hasSession: true, nightDone: false) && !o.Pending);
+		o.Entered();
+		Check("loaded: a night whose letters are in the save stays done", !o.Step(night: true, daytime: false, dayKnown: true, 3, freePurchase: true, hasSession: false, nightDone: true) && !o.Pending);
+		o.Entered();
+		o.Cancel();
+		Check("loaded: cancel (left the restaurant)", !o.Pending && !o.Step(night: true, daytime: false, dayKnown: true, 3, freePurchase: true, hasSession: false, nightDone: false));
+		// The reload path end to end: the night shopped after its save is forgotten, then opens again.
+		CompletedNights nights = new CompletedNights();
+		nights.Add("seed:3", lettersInSave: false);
+		nights.ForgetUnsaved();
+		o.Entered();
+		Check("loaded: a night shopped after its save opens again after the reload", o.Step(night: true, daytime: false, dayKnown: true, 3, freePurchase: true, hasSession: false, nightDone: nights.Contains("seed:3")));
+	}
+
+	/// <summary>Skip: the button on an empty shared cart; everyone ready on an empty cart closes the shop without letters.</summary>
+	private static void SkipTests()
+	{
+		Check("labels: empty cart -> Skip", FreeBuyLabels.ReadyButton(cartEmpty: true, ready: false) == "Skip {0}" && FreeBuyLabels.ReadyButton(cartEmpty: true, ready: true) == "★ Skip {0}");
+		Check("labels: cart with blueprints -> Ready", FreeBuyLabels.ReadyButton(cartEmpty: false, ready: false) == "Ready {0}" && FreeBuyLabels.ReadyButton(cartEmpty: false, ready: true) == "★ Ready {0}");
+		Check("labels: cart-changed note names the button shown", FreeBuyLabels.CartChanged(cartEmpty: true).Contains("Skip") && FreeBuyLabels.CartChanged(cartEmpty: false).Contains("Ready"));
+		FreeBuySession s = NewSession(1, 2);
+		Check("skip: A skips on the empty cart, B not yet -> still open", s.Apply(FreeBuyOps.Ready, 1, s.CartStamp) && s.Ready.Contains(1) && !s.AllReady);
+		// Vanilla-like: any cart change clears every ready, so A's Skip does not agree to B's new blueprint.
+		s.Apply(FreeBuyOps.Add, 100, 1);
+		Check("skip: B adds a blueprint -> A's Skip is cleared (A sees Ready now)", s.Ready.Count == 0 && !s.Cart.IsEmpty);
+		s.Apply(FreeBuyOps.Remove, 100, 0);
+		Check("skip: B removes it again -> empty cart, nobody ready (Skip again)", s.Cart.IsEmpty && s.Ready.Count == 0);
+		s.Apply(FreeBuyOps.Ready, 1, s.CartStamp);
+		s.Apply(FreeBuyOps.Ready, 2, s.CartStamp);
+		Check("skip: everyone skips -> all ready on an empty cart, no letters", s.AllReady && s.Cart.Expand().Count == 0);
+		s.Finish(0);
+		Check("skip: finished with 0 letters = done, closed", s.Done && !s.Open && s.Spawned == 0 && !s.AllReady);
+		FreeBuyState state = s.Snapshot(1);
+		Check("skip: the closed state reaches every player (window closes)", FreeBuyState.TryDecode(state.Encode(), out var back) && back.Done && !back.Open && back.Cart.Count == 0 && back.Spawned == 0);
+		// Every text key the shop window uses has a Chinese text (FreeBuyText.cs, the window's own dictionary).
+		string text = File.ReadAllText(Path.Combine(SourceDir(), "FreeBuy", "FreeBuyText.cs"));
+		string[] keys = { "Skip {0}", "★ Skip {0}", "Ready {0}", "★ Ready {0}", FreeBuyLabels.CartChanged(true), FreeBuyLabels.CartChanged(false) };
+		List<string> missing = keys.Where((string k) => !text.Contains("[\"" + k + "\"] = \"")).ToList();
+		Check("skip: every button / note text has a Chinese text", missing.Count == 0, string.Join(" | ", missing));
+	}
+
+	/// <summary>src/AppliancePicker, found upwards from the test binary.</summary>
+	private static string SourceDir()
+	{
+		DirectoryInfo dir = new DirectoryInfo(AppContext.BaseDirectory);
+		while (dir != null && !Directory.Exists(Path.Combine(dir.FullName, "src", "AppliancePicker")))
+		{
+			dir = dir.Parent;
+		}
+		return (dir == null) ? "" : Path.Combine(dir.FullName, "src", "AppliancePicker");
 	}
 
 	/// <summary>A Ready names the cart it agrees to (two clients changing / readying at the same time).</summary>

@@ -42,6 +42,14 @@ public static class FreeBuyNet
 
 	internal static bool LastFinishAfterNightSave { get; private set; }
 
+	/// <summary>Decides once per restaurant entry whether a loaded night opens the shop by itself.</summary>
+	private static readonly LoadedNightOpener Opener = new LoadedNightOpener();
+
+	/// <summary>Self-test: sessions opened by themselves for a loaded night, and why the last session started.</summary>
+	internal static int LoadedNightOpens { get; private set; }
+
+	internal static string LastStartReason { get; private set; } = "";
+
 	private static int _sessionCounter = 1 + new System.Random().Next(1, 100000) * 100;
 
 	private static bool _dirty;
@@ -218,7 +226,10 @@ public static class FreeBuyNet
 		return HostRestaurant + ":" + day;
 	}
 
-	/// <summary>Host: no session tonight, but one may be opened (a run loaded at night in free-purchase mode).</summary>
+	/// <summary>
+	/// Host: no session tonight, but one may be opened from the sidebar (the host switched to free purchase during
+	/// the night; a loaded night opens its session by itself).
+	/// </summary>
 	private static bool CanStartHost()
 	{
 		return Session == null && HostNight && HostFresh && HostDay >= 1 && FreeBuyShop.Mode == NightShopMode.FreePurchase && !Completed.Contains(RestaurantDayKey(HostDay));
@@ -238,6 +249,7 @@ public static class FreeBuyNet
 	{
 		Session = new FreeBuySession(++_sessionCounter, day);
 		_catalogFrame = -1000;
+		LastStartReason = why;
 		Debug.Log("[Dory's Appliance Picker] Night shop session " + Session.Id + " for night " + day + " (" + why + ")");
 	}
 
@@ -289,7 +301,7 @@ public static class FreeBuyNet
 	private static int _catalogFrame = -1000;
 
 	/// <summary>Host, every frame (FreeBuyHostSystem).</summary>
-	internal static void HostUpdate(World world, bool kitchen, bool night, bool day, bool blocked, int dayNumber, string restaurant, IEnumerable<int> machines, bool nightSaved)
+	internal static void HostUpdate(World world, bool kitchen, bool night, bool day, bool blocked, bool dayKnown, int dayNumber, string restaurant, IEnumerable<int> machines, bool nightSaved)
 	{
 		if (kitchen && (!_wasKitchen || _kitchenWorld != world))
 		{
@@ -308,6 +320,7 @@ public static class FreeBuyNet
 		if (!kitchen)
 		{
 			FreeBuyShop.PendingDay = -1;
+			Opener.Cancel();
 			if (Session != null)
 			{
 				EndSession("left the restaurant");
@@ -323,6 +336,13 @@ public static class FreeBuyNet
 				Session.Discard();
 			}
 			Start(pending, "the night's roll was skipped");
+			MarkDirty();
+		}
+		// A loaded night (no vanilla roll): the shop opens by itself, as on any other night.
+		if (Opener.Pending && Opener.Step(night, day, dayKnown, dayNumber, FreeBuyShop.Mode == NightShopMode.FreePurchase, Session != null, Completed.Contains(RestaurantDayKey(dayNumber))))
+		{
+			Start(dayNumber, "loaded at night");
+			LoadedNightOpens++;
 			MarkDirty();
 		}
 		if (Session == null)
@@ -381,8 +401,9 @@ public static class FreeBuyNet
 	}
 
 	/// <summary>
-	/// Host: a restaurant was entered (new run, or a save loaded). Nights finished after their night save have no
-	/// letters in the loaded game, so their shop can be opened again from the sidebar.
+	/// Host: a restaurant was entered (new run, a save loaded, the day restarted). Nights finished after their night
+	/// save have no letters in the loaded game, so they count as not shopped; a loaded night opens its shop by itself
+	/// (<see cref="LoadedNightOpener" />, decided in the next frames).
 	/// </summary>
 	private static void RestaurantEntered(string why)
 	{
@@ -397,11 +418,12 @@ public static class FreeBuyNet
 			Session = null;
 			_hostSnapshotKey = null;
 		}
+		Opener.Entered();
 		int forgotten = Completed.ForgetUnsaved();
 		ForgottenNights += forgotten;
 		if (forgotten > 0)
 		{
-			Debug.Log("[Dory's Appliance Picker] Night shop: restaurant " + why + ", " + forgotten + " finished night(s) without saved letters can be shopped again");
+			Debug.Log("[Dory's Appliance Picker] Night shop: restaurant " + why + ", " + forgotten + " finished night(s) without saved letters count as not shopped");
 		}
 	}
 
@@ -428,13 +450,7 @@ public static class FreeBuyNet
 		Session = null;
 		Completed.Clear();
 		FreeBuyShop.PendingDay = -1;
-		MarkDirty();
-	}
-
-	/// <summary>Self-test: what entering the restaurant again (a reload) does to the finished nights.</summary>
-	internal static void TestRestaurantEntered()
-	{
-		RestaurantEntered("reloaded (self-test)");
+		Opener.Cancel();
 		MarkDirty();
 	}
 
@@ -533,7 +549,8 @@ public class FreeBuyHostSystem : GenericSystemBase, IModSystem
 				}
 			}
 			string restaurant = TryGetSingleton<SFixedSeed>(out var seed) ? seed.Seed.StrValue : "";
-			int day = TryGetSingleton<SDay>(out var sday) ? sday.Day : 0;
+			bool dayKnown = TryGetSingleton<SDay>(out var sday);
+			int day = dayKnown ? sday.Day : 0;
 			bool blocked = !_blockers.IsEmpty;
 			if (blocked != _wasBlocked)
 			{
@@ -546,7 +563,7 @@ public class FreeBuyHostSystem : GenericSystemBase, IModSystem
 			}
 			// Unknown marker: assume the night was not saved yet (the night stays done after a reload, the old behaviour).
 			NightSaved = NightSaveMarkerKnown && !_nightSaved.IsEmptyIgnoreFilter;
-			FreeBuyNet.HostUpdate(base.World, !_kitchen.IsEmptyIgnoreFilter, !_night.IsEmptyIgnoreFilter, !_day.IsEmptyIgnoreFilter, blocked, day, restaurant, _machines, NightSaved);
+			FreeBuyNet.HostUpdate(base.World, !_kitchen.IsEmptyIgnoreFilter, !_night.IsEmptyIgnoreFilter, !_day.IsEmptyIgnoreFilter, blocked, dayKnown, day, restaurant, _machines, NightSaved);
 		}
 		catch (Exception ex)
 		{

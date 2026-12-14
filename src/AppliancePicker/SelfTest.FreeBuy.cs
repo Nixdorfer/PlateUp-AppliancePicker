@@ -19,7 +19,8 @@ namespace AppliancePicker;
 /// Self-test of the free-purchase night shop (FreeBuy/*). Runs after the other checks, or alone with
 /// --apcn-selftest-freebuy-only (with --apcn-selftest-startrun: title -> HQ -> new restaurant first).
 /// Plays two real day cycles in the throw-away run: day 1 in free-purchase mode (no vanilla roll, the shop opens,
-/// Ready spawns the cart's letters), day 2 in random mode (the vanilla roll as before).
+/// Ready spawns the cart's letters; then the night is reloaded for real (RestartDay -> LoadFullAutosave): the shop
+/// opens by itself, Skip on the empty cart closes it without letters), day 2 in random mode (the vanilla roll as before).
 /// </summary>
 public partial class SelfTest
 {
@@ -494,7 +495,7 @@ public partial class SelfTest
 		Check("night shop " + tag + " pad: the game still gets no input", InputBlocker.Instance.TakeInput(PadPlayer, held) == Controllers.InputConsumerState.Terminated);
 		InputBlocker.Instance.TakeInput(PadPlayer, idle);
 		window.TestRefresh();
-		Check("night shop " + tag + " pad: the controls hint is shown", window.ControllerHintShown && window.StatusText.Contains(FreeBuyText.T("Controller: D-pad choose · A add · X remove one · Start Ready · B close")), window.StatusText);
+		Check("night shop " + tag + " pad: the controls hint is shown", window.ControllerHintShown && window.StatusText.Contains(FreeBuyText.T("Controller: D-pad choose · A add · X remove one · Start Ready/Skip · B close")), window.StatusText);
 		Check("night shop " + tag + " pad: still not ready (Start was not pressed)", !session.Ready.Contains(FreeBuyNet.LocalMachine) && session.Open);
 		if (tag == "night1")
 		{
@@ -693,6 +694,121 @@ public partial class SelfTest
 		yield return CaptureWorld("freebuy_" + tag + "_letters");
 	}
 
+	/// <summary>
+	/// The night reloaded for real, as "restart day" does it: CRestartDayEvent -> RestartDay -> scene transition
+	/// LoadFullAutosave (clear scene, FullWorld.Load of the night's autosave). The loaded night has no roll: the shop
+	/// must open by itself (LoadedNightOpener), the button says Skip while the cart is empty, and Skip on the empty cart
+	/// closes the shop without letters.
+	/// </summary>
+	private IEnumerator LoadedNightChecks(int day)
+	{
+		if (!InRestaurant(out var em))
+		{
+			yield break;
+		}
+		int entriesBefore = FreeBuyNet.RestaurantEntries;
+		int opensBefore = FreeBuyNet.LoadedNightOpens;
+		int forgottenBefore = FreeBuyNet.ForgottenNights;
+		int sessionBefore = FreeBuyNet.Session?.Id ?? 0;
+		Step("night shop reload: restart the night (CRestartDayEvent)", delegate
+		{
+			em.CreateEntity(typeof(CRestartDayEvent));
+		});
+		float started = Time.realtimeSinceStartup;
+		float until = started + 120f;
+		bool left = false;
+		while (Time.realtimeSinceStartup < until)
+		{
+			if (!InRestaurant(out em) || Count<SKitchenMarker>(em) == 0)
+			{
+				left = true;
+			}
+			else if (FreeBuyNet.RestaurantEntries > entriesBefore && Count<SIsNightTime>(em) > 0 && FreeBuyNet.Session != null && FreeBuyNet.Session.Id != sessionBefore)
+			{
+				break;
+			}
+			yield return null;
+		}
+		bool inside = InRestaurant(out em) && Count<SKitchenMarker>(em) > 0;
+		Info("night shop reload: " + (Time.realtimeSinceStartup - started).ToString("0.0") + " s, left the kitchen in between " + left + ", entries " + entriesBefore + " -> " + FreeBuyNet.RestaurantEntries + ", restarted-day marker " + (inside && Count<SIsRestartedDay>(em) > 0) + ", last start: " + FreeBuyNet.LastStartReason);
+		Check("night shop reload: the night was reloaded (real RestartDay -> LoadFullAutosave, same night)", inside && left && FreeBuyNet.RestaurantEntries > entriesBefore && Count<SIsNightTime>(em) > 0 && FreeBuyShop.DayOf(em) == day, "in kitchen " + inside + ", left " + left + ", day " + (inside ? FreeBuyShop.DayOf(em).ToString() : "?") + " (was " + day + ")");
+		if (!inside)
+		{
+			yield break;
+		}
+		Check("night shop reload: the shopped night (letters not in the save) counts as not shopped", FreeBuyNet.ForgottenNights >= forgottenBefore + 1, "forgotten " + forgottenBefore + " -> " + FreeBuyNet.ForgottenNights);
+		FreeBuySession session = FreeBuyNet.Session;
+		Check("night shop reload: the shop opened by itself for the loaded night", session != null && session.Id != sessionBefore && session.Day == day && FreeBuyNet.LoadedNightOpens == opensBefore + 1 && FreeBuyNet.LastStartReason == "loaded at night", (session == null) ? "no session" : ("session day " + session.Day + ", opens " + opensBefore + " -> " + FreeBuyNet.LoadedNightOpens + ", reason " + FreeBuyNet.LastStartReason));
+		until = Time.realtimeSinceStartup + 20f;
+		while ((FreeBuyNet.Session == null || FreeBuyNet.Session.Catalog.Count == 0 || !FreeBuyWindow.IsOpen) && Time.realtimeSinceStartup < until)
+		{
+			yield return ClosePopupsAndWait();
+			yield return null;
+		}
+		session = FreeBuyNet.Session;
+		FreeBuyWindow window = FreeBuyWindow.Instance;
+		Check("night shop reload: the window opened by itself with the catalog", session != null && session.Open && session.Catalog.Count > 0 && FreeBuyWindow.IsOpen && window != null, (session == null) ? "no session" : ("catalog " + session.Catalog.Count + ", blocked " + session.Blocked + ", window " + FreeBuyWindow.IsOpen));
+		if (session == null || window == null || !FreeBuyWindow.IsOpen || session.Catalog.Count == 0)
+		{
+			yield break;
+		}
+		Check("night shop reload: the cart starts empty", session.Cart.IsEmpty && session.Ready.Count == 0);
+		string counts = "0/" + session.Present.Count;
+		// The button follows the shared cart: Skip while it is empty, Ready as soon as it holds a blueprint.
+		Locale locale = Localisation.CurrentLocale;
+		foreach ((Locale l, string t, string skip, string ready) in new (Locale, string, string, string)[2]
+		{
+			(Locale.English, "en", "Skip " + counts, "Ready " + counts),
+			(Locale.ChineseSimplified, "zh", "跳过 " + counts, "就绪 " + counts)
+		})
+		{
+			SetLocale(l);
+			yield return null;
+			window.TestRefresh();
+			Check("night shop reload: empty cart -> the button says Skip (" + t + ")", window.ReadyLabel == skip, "\"" + window.ReadyLabel + "\"");
+			window.TestRenderPictures();
+			yield return null;
+			yield return CaptureCanvas(window.RootObject.GetComponent<Canvas>(), "freebuy_loaded_skip_" + t);
+			int a = session.Catalog[0];
+			window.TestClickAdd(a);
+			yield return null;
+			window.TestRefresh();
+			Check("night shop reload: a blueprint in the cart -> the button says Ready (" + t + ")", session.Cart.Count(a) == 1 && window.ReadyLabel == ready, "\"" + window.ReadyLabel + "\", cart " + session.Cart.Count(a));
+			PickerResult removed = null;
+			yield return SendAndWait(FbRequest(FreeBuyOps.Remove, a, 0), delegate(PickerResult r)
+			{
+				removed = r;
+			});
+			yield return null;
+			window.TestRefresh();
+			Check("night shop reload: cart emptied again (another player's ×) -> Skip again (" + t + ")", removed != null && session.Cart.IsEmpty && window.ReadyLabel == skip, "\"" + window.ReadyLabel + "\"");
+		}
+		SetLocale(locale);
+		yield return null;
+		window.TestRefresh();
+		// Skip on the empty cart: everyone (1/1) ready -> the shop closes for everyone, nothing is spawned.
+		if (!InRestaurant(out em))
+		{
+			yield break;
+		}
+		int lettersBefore = CountShopLetters(em);
+		int finishedBefore = FreeBuyNet.Finished;
+		window.TestToggleReady();
+		until = Time.realtimeSinceStartup + 5f;
+		while (!session.Done && Time.realtimeSinceStartup < until)
+		{
+			yield return null;
+		}
+		for (int i = 0; i < 30; i++)
+		{
+			yield return null;
+		}
+		int lettersAfter = InRestaurant(out em) ? CountShopLetters(em) : -1;
+		Check("night shop reload: Skip on the empty cart closes the shop (session done, window closed)", session.Done && !session.Open && !FreeBuyWindow.IsOpen && FreeBuyNet.Finished == finishedBefore + 1, "done " + session.Done + ", window " + FreeBuyWindow.IsOpen + ", finished " + finishedBefore + " -> " + FreeBuyNet.Finished);
+		Check("night shop reload: Skip spawns nothing", session.Spawned == 0 && FreeBuyShop.LastEntities.Count == 0 && lettersAfter == lettersBefore, "spawned " + session.Spawned + ", letters " + lettersBefore + " -> " + lettersAfter);
+		Check("night shop reload: the skipped night is done (no reopen)", FreeBuyNet.State != null && !FreeBuyNet.State.CanStart && !FreeBuyWindow.CanReopen);
+	}
+
 	/// <summary>Starts the day like "everyone ready", ends it at once (SIsDebugSpeedrun) and checks the night's roll.</summary>
 	private IEnumerator DayCycle(NightShopMode mode)
 	{
@@ -774,10 +890,7 @@ public partial class SelfTest
 			// A reload of this night: the game's night save was made before the letters, so they are in no save.
 			Check("night shop day cycle free: the night's autosave marker is known and was set before the shop finished", FreeBuyHostSystem.NightSaveMarkerKnown && FreeBuyNet.LastFinishAfterNightSave, "marker " + FreeBuyHostSystem.NightSaveMarkerKnown + ", saved before finish " + FreeBuyNet.LastFinishAfterNightSave + ", now " + FreeBuyHostSystem.NightSaved);
 			Check("night shop day cycle free: entering the restaurant was seen (reload detection)", FreeBuyNet.RestaurantEntries >= 1, FreeBuyNet.RestaurantEntries.ToString());
-			int forgottenBefore = FreeBuyNet.ForgottenNights;
-			FreeBuyNet.TestRestaurantEntered();
-			yield return null;
-			Check("night shop day cycle free: after a reload the night (letters not in the save) can be shopped again", FreeBuyNet.ForgottenNights >= forgottenBefore + 1 && FreeBuyNet.State != null && FreeBuyNet.State.CanStart && FreeBuyWindow.CanReopen, "forgotten " + forgottenBefore + " -> " + FreeBuyNet.ForgottenNights + ", canStart " + (FreeBuyNet.State?.CanStart ?? false));
+			yield return LoadedNightChecks(day);
 		}
 		else
 		{
