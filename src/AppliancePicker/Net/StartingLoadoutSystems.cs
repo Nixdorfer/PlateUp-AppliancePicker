@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Kitchen;
 using AppliancePicker.Logic;
+using HarmonyLib;
 using KitchenData;
 using KitchenMods;
 using Unity.Entities;
@@ -149,5 +150,48 @@ public class ProvideStartingLoadout : GenericSystemBase, IModSystem
 			return true;
 		}
 		return false;
+	}
+}
+
+/// <summary>
+/// The game's Booking Desk letter (ProvideStartingEnvelopes, the frame after the starting loadout) takes the first post
+/// tile the tile manager has no occupant on. Letters created the frame before are not registered there yet, and with
+/// "letters inside" the post tiles are shuffled on every call, so the loadout cannot keep that tile free in advance
+/// (seen: Booking Desk and a loadout letter on one tile). Skip tiles something already lies on (SpawnPlacer's direct
+/// scan); with no free post tile left the game uses its own fallback tile, as before.
+/// </summary>
+[HarmonyPatch(typeof(ProvideStartingEnvelopes), nameof(ProvideStartingEnvelopes.FindTile))]
+internal static class BookingDeskTilePatch
+{
+	private static bool _searching;
+
+	private static void Postfix(ProvideStartingEnvelopes __instance, ref int placed_tile, List<Vector3> floor_tiles, ref Vector3 candidate, ref bool __result)
+	{
+		if (_searching || !__result)
+		{
+			return;
+		}
+		try
+		{
+			SpawnPlacer placer = SpawnPlacer.For(__instance.World);
+			if (placer == null)
+			{
+				return;
+			}
+			HashSet<(int x, int z)> occupied = placer.OccupiedTiles();
+			_searching = true;
+			while (__result && occupied.Contains(PlacementPlanner.Key(candidate.x, candidate.z)))
+			{
+				__result = __instance.FindTile(ref placed_tile, floor_tiles, out candidate);
+			}
+		}
+		catch (Exception ex)
+		{
+			Debug.LogError("[Dory's Appliance Picker] Booking Desk tile check failed: " + ex);
+		}
+		finally
+		{
+			_searching = false;
+		}
 	}
 }
