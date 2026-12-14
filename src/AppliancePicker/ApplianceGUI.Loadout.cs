@@ -81,6 +81,22 @@ public partial class ApplianceGUI
 		}
 	}
 
+	/// <summary>The host refused a change (it runs an older version of the mod): the loadout shown is the host's again.</summary>
+	private void OnLoadoutRefused(string op)
+	{
+		_loadoutDirty = true;
+		ShowStatus(LoadoutStatusForRefused(op));
+	}
+
+	internal static string LoadoutStatusForRefused(string op)
+	{
+		if (op == Logic.PickerRequest.OpLoadoutBlueprint || op == Logic.PickerRequest.OpLoadoutOriginal)
+		{
+			return LoadoutText.T("The host runs an older version of this mod without this setting, so nothing changed.");
+		}
+		return LoadoutText.T("The host refused the change to the starting loadout.");
+	}
+
 	private void OriginalFurnitureClicked()
 	{
 		bool on = !StartingLoadout.OriginalFurniture;

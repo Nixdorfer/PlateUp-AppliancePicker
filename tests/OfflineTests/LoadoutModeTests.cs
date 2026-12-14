@@ -33,6 +33,19 @@ public static partial class Program
 		Check("codec: blueprint-mode and original-furniture ops are loadout ops", PickerRequest.IsLoadoutOp(PickerRequest.OpLoadoutBlueprint) && PickerRequest.IsLoadoutOp(PickerRequest.OpLoadoutOriginal)
 			&& ChannelCodec.TryDecodeRequest(ChannelCodec.Encode(new PickerRequest { Op = PickerRequest.OpLoadoutOriginal, RequestId = "o", Count = 0 }), out var or) && or.Op == PickerRequest.OpLoadoutOriginal && or.Count == 0);
 
+		// ---- LoadoutSync: replies to a client's loadout changes (an older host refuses lo_bp / lo_orig)
+		LoadoutSync sync = new LoadoutSync();
+		sync.Sent("a", PickerRequest.OpLoadoutBlueprint, 0f);
+		Check("sync: another player's broadcast is held while own change is out", sync.OnReply("", hasLoadout: true, 1f, out _) == LoadoutSync.Reply.Hold && sync.Outstanding == 1);
+		Check("sync: a refusal (no loadout) of own change -> Rejected with its op, nothing left outstanding", sync.OnReply("a", hasLoadout: false, 1f, out var rop) == LoadoutSync.Reply.Rejected && rop == PickerRequest.OpLoadoutBlueprint && sync.Outstanding == 0);
+		Check("sync: after a refusal the next broadcast is adopted at once", sync.OnReply("", hasLoadout: true, 1.5f, out _) == LoadoutSync.Reply.Adopt);
+		Check("sync: a result without loadout that is not ours is ignored", sync.OnReply("zzz", hasLoadout: false, 2f, out _) == LoadoutSync.Reply.Ignore && sync.OnReply("", hasLoadout: false, 2f, out _) == LoadoutSync.Reply.Ignore);
+		sync.Sent("b", PickerRequest.OpLoadoutAdd, 0f);
+		sync.Sent("c", PickerRequest.OpLoadoutAdd, 0f);
+		Check("sync: own reply with others still out -> Hold, last one -> Adopt", sync.OnReply("b", hasLoadout: true, 1f, out _) == LoadoutSync.Reply.Hold && sync.OnReply("c", hasLoadout: true, 1f, out _) == LoadoutSync.Reply.Adopt);
+		sync.Sent("d", PickerRequest.OpLoadoutOriginal, 0f);
+		Check("sync: a change never answered stops holding back after the timeout", sync.OnReply("", hasLoadout: true, LoadoutSync.Timeout + 1f, out _) == LoadoutSync.Reply.Adopt && sync.Outstanding == 0);
+
 		// ---- OriginalFurnitureRules
 		const int Table = 1, Counter = 2, Hob = 3, Sink = 4, Bin = 5, Wall = 6, Nameplate = 7, Flour = 8, Belt = 9;
 		Dictionary<int, int> needs = OriginalFurnitureRules.DishNeeds(new[] { (Hob, 1), (Counter, 2), (Hob, 1), (0, 3) }, new[] { Flour, Hob, 0 });

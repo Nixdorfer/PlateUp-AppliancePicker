@@ -22,7 +22,9 @@ public static class LoadoutText
 		["Starting loadout: {0} free items for every new run"] = "开局配置：每次新开局免费获得 {0} 件",
 		["Starting loadout (the host's, shared by every player): {0} free items for every new run"] = "开局配置（主机的，所有玩家共享）：每次新开局免费获得 {0} 件",
 		["Placed: {0}"] = "已摆放：{0}",
-		["(in the restaurant)"] = "（餐厅内）"
+		["(in the restaurant)"] = "（餐厅内）",
+		["The host runs an older version of this mod without this setting, so nothing changed."] = "主机的本模组版本较旧，没有这项设置，因此没有更改。",
+		["The host refused the change to the starting loadout."] = "主机拒绝了对开局配置的更改。"
 	};
 
 	public static string T(string english)

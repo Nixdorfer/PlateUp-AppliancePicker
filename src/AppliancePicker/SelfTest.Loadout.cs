@@ -65,6 +65,7 @@ public partial class SelfTest
 			}
 			_gui.TestSelect("All");
 		}
+		RefusedChangeChecks(belt);
 		// The new-run configuration: Hob ×2 as blueprints at the door, Belt ×1 and a table placed in the restaurant,
 		// the wallpaper as a roll at the door; original furniture as requested on the command line.
 		if (_loadoutTable != null)
@@ -82,9 +83,128 @@ public partial class SelfTest
 		Info("loadout modes: this run uses original furniture " + (_originalOffRun ? "OFF" : "ON") + " (--apcn-selftest-original=" + (_originalOffRun ? "off" : "on") + ")");
 	}
 
+	/// <summary>
+	/// A client whose host runs an older version (no lo_bp / lo_orig: it answers "unknown request" without a loadout):
+	/// the optimistic change is taken back, the status line says why, and the host's next broadcast is not held back.
+	/// Runs the client-side reply handling directly (this machine is the host, so no real client exists).
+	/// </summary>
+	private void RefusedChangeChecks(PickerEntry belt)
+	{
+		LoadoutList old = new LoadoutList();
+		old.Add(belt.Id, 1);
+		string hostText = old.Encode();
+		string refused = null;
+		Action<string> listener = delegate(string op)
+		{
+			refused = op;
+		};
+		StartingLoadout.Refused += listener;
+		try
+		{
+			string rid = StartingLoadout.TestClientChange(hostText, PickerRequest.OpLoadoutBlueprint, belt.Id, 1);
+			bool optimistic = StartingLoadout.SharedForTest.IsBlueprint(belt.Id);
+			StartingLoadout.HandleReply(new PickerResult
+			{
+				RequestId = rid,
+				Ok = false,
+				Message = "unknown request " + PickerRequest.OpLoadoutBlueprint
+			});
+			Check("client, older host: refused blueprint mode is taken back", optimistic && !StartingLoadout.SharedForTest.IsBlueprint(belt.Id) && StartingLoadout.SharedForTest.Encode() == hostText && refused == PickerRequest.OpLoadoutBlueprint, StartingLoadout.SharedForTest.Encode() + " refused=" + refused);
+			if (_gui != null)
+			{
+				Check("client, older host: status line says the host's version lacks the setting", _gui.StatusMessage == LoadoutText.T("The host runs an older version of this mod without this setting, so nothing changed."), _gui.StatusMessage);
+			}
+			refused = null;
+			string rid2 = StartingLoadout.TestClientChange(hostText, PickerRequest.OpLoadoutOriginal, 0, 0);
+			bool optimistic2 = !StartingLoadout.SharedForTest.OriginalFurniture;
+			StartingLoadout.HandleReply(new PickerResult
+			{
+				RequestId = rid2,
+				Ok = false,
+				Message = "unknown request " + PickerRequest.OpLoadoutOriginal
+			});
+			// The host's next broadcast (another player's change) must show at once: nothing of ours is outstanding.
+			LoadoutList next = new LoadoutList();
+			next.Add(belt.Id, 2);
+			StartingLoadout.HandleReply(new PickerResult
+			{
+				RequestId = "",
+				Ok = true,
+				HasLoadout = true,
+				Loadout = next.Encode()
+			});
+			Check("client, older host: refused original-furniture switch taken back, next host broadcast not held back", optimistic2 && refused == PickerRequest.OpLoadoutOriginal && StartingLoadout.SharedForTest.OriginalFurniture && StartingLoadout.SharedForTest.Encode() == next.Encode(), StartingLoadout.SharedForTest.Encode());
+		}
+		finally
+		{
+			StartingLoadout.Refused -= listener;
+			StartingLoadout.TestClientReset();
+		}
+	}
+
 	// ---------------------------------------------------------------- new run
 
 	private bool _loadoutToastsCaptured;
+
+	/// <summary>Appliances this run brings from the HQ storage (added by <see cref="AddHqStorageItems" />).</summary>
+	private readonly List<int> _storageInjected = new List<int>();
+
+	/// <summary>
+	/// HQ storage for the new run. The game's normal start (BeginRestaurant.OnUpdate) turns every appliance standing on
+	/// an HQ loadout pedestal (CProvidesLoadoutItem) into a CStartingItem of the chosen layout; the self-test's
+	/// InitialiseRandomRestaurant skips that step, so a run never brought any. This does the same step by hand, for
+	/// every layout map on the HQ pedestals (the random start picks one of them): a Countertop (a generic piece, which
+	/// "Original furniture: Off" takes out of the layout) and one appliance that is not starting furniture. Both must
+	/// still arrive as parcels at the door, whatever the switch.
+	/// </summary>
+	private void AddHqStorageItems()
+	{
+		_storageInjected.Clear();
+		World world = World.DefaultGameObjectInjectionWorld;
+		if (world == null || GameInfo.CurrentScene != SceneType.Franchise)
+		{
+			Info("HQ storage items: not in the HQ (" + GameInfo.CurrentScene + ")");
+			return;
+		}
+		HashSet<int> generic = TrimOriginalFurniture.GenericFurniture();
+		HashSet<int> inLoadout = new HashSet<int>(StartingLoadout.Local.Items.Select((KeyValuePair<int, int> p) => p.Key));
+		PickerEntry counter = Find("Countertop");
+		PickerEntry other = Find("Freezer") ?? ApplianceRegistry.Entries.FirstOrDefault((PickerEntry e) => e.Appliance != null && !generic.Contains(e.Id) && !inLoadout.Contains(e.Id) && !SpawnPlacer.IsTable(e.Id) && e.Appliance.IsPurchasable);
+		foreach (PickerEntry entry in new PickerEntry[2] { counter, other })
+		{
+			if (entry != null && !inLoadout.Contains(entry.Id) && !_storageInjected.Contains(entry.Id))
+			{
+				_storageInjected.Add(entry.Id);
+			}
+		}
+		EntityManager em = world.EntityManager;
+		int layouts = 0;
+		using (EntityQuery query = em.CreateEntityQuery(typeof(CItemLayoutMap)))
+		{
+			using NativeArray<CItemLayoutMap> maps = query.ToComponentDataArray<CItemLayoutMap>(Allocator.Temp);
+			foreach (CItemLayoutMap map in maps)
+			{
+				if (map.Layout == Entity.Null || !em.Exists(map.Layout) || !em.HasComponent<CStartingItem>(map.Layout))
+				{
+					continue;
+				}
+				DynamicBuffer<CStartingItem> buffer = em.GetBuffer<CStartingItem>(map.Layout);
+				foreach (int id in _storageInjected)
+				{
+					buffer.Add(new CStartingItem
+					{
+						ID = id
+					});
+				}
+				layouts++;
+			}
+		}
+		if (layouts == 0)
+		{
+			_storageInjected.Clear();
+		}
+		Info("HQ storage items for the new run: " + string.Join(", ", _storageInjected.Select(TrimOriginalFurniture.Name).ToArray()) + " on " + layouts + " layout map(s)");
+	}
 
 	/// <summary>
 	/// The starting loadout's toasts are shown 2.5 s into the new restaurant and last 3 s; with a fast load they are
@@ -189,17 +309,31 @@ public partial class SelfTest
 		// HQ storage items arrive as parcels (CreateStartingItems), whatever the switch.
 		if (report.StorageItems.Count == 0)
 		{
-			Skip("original furniture: HQ storage items still delivered", "this run brought no appliance from the HQ storage");
+			if (_storageInjected.Count > 0)
+			{
+				Check("original furniture: HQ storage items reached the new run", ok: false, "added " + string.Join(", ", _storageInjected.Select(TrimOriginalFurniture.Name).ToArray()) + ", none in the scene's starting items");
+			}
+			else
+			{
+				Skip("original furniture: HQ storage items still delivered", "this run brought no appliance from the HQ storage");
+			}
 		}
 		else
 		{
+			Check("original furniture: HQ storage items reached the new run", _storageInjected.All(report.StorageItems.Contains), string.Join(", ", report.StorageItems.Select(TrimOriginalFurniture.Name).ToArray()));
 			List<string> lost = new List<string>();
 			foreach (IGrouping<int, int> group in report.StorageItems.GroupBy((int id) => id))
 			{
+				// Parcels from CreateStartingItems, or what they became (AutoOpenEnvelopes-style mods open them at once).
+				// The layout's own copies of the same appliance (a Countertop kept for the dish, or all of them with
+				// the switch on) are counted on top, so a layout piece cannot stand in for a lost storage item.
+				int layout = report.Items.Count((FurnitureReport.Item i) => i.Appliance == group.Key && (!_originalOffRun || i.Verdict != OriginalFurnitureRules.Verdict.Removed));
+				int expected = layout + group.Count();
 				int n = CountParcels(em, group.Key) + CountAppliances(em, group.Key);
-				if (n < group.Count())
+				Info("HQ storage item " + TrimOriginalFurniture.Name(group.Key) + ": parcels " + CountParcels(em, group.Key) + " (bonus " + CountBonusParcels(em, group.Key) + "), appliances " + CountAppliances(em, group.Key) + ", layout copies " + layout + ", storage " + group.Count());
+				if (n < expected)
 				{
-					lost.Add(TrimOriginalFurniture.Name(group.Key) + " " + n + "/" + group.Count());
+					lost.Add(TrimOriginalFurniture.Name(group.Key) + " " + n + "/" + expected);
 				}
 			}
 			Check("original furniture: HQ storage items still delivered (" + report.StorageItems.Count + ")", lost.Count == 0, string.Join(", ", lost.ToArray()));
@@ -467,6 +601,13 @@ public partial class SelfTest
 		using EntityQuery query = em.CreateEntityQuery(typeof(CAppliance));
 		using NativeArray<CAppliance> apps = query.ToComponentDataArray<CAppliance>(Allocator.Temp);
 		return apps.Count((CAppliance a) => a.ID == applianceId);
+	}
+
+	private static int CountBonusParcels(EntityManager em, int applianceId)
+	{
+		using EntityQuery query = em.CreateEntityQuery(typeof(CLetterAppliance), typeof(CreateStartingItems.CIsBonusItem));
+		using NativeArray<CLetterAppliance> letters = query.ToComponentDataArray<CLetterAppliance>(Allocator.Temp);
+		return letters.Count((CLetterAppliance l) => l.ApplianceID == applianceId);
 	}
 
 	private static int CountParcels(EntityManager em, int applianceId)

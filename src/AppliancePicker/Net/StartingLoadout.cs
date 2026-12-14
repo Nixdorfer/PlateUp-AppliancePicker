@@ -26,14 +26,15 @@ public static class StartingLoadout
 
 	private const string PrefsKey = "dory.plateup.appliancepicker.startloadout";
 
-	/// <summary>Replies older than this no longer hold back the host's state.</summary>
-	private const float OutstandingTimeout = 10f;
-
 	private static LoadoutList _local;
 
 	private static LoadoutList _shared = new LoadoutList();
 
-	private static readonly Dictionary<string, float> _outstanding = new Dictionary<string, float>();
+	/// <summary>Client: own changes still on their way to the host.</summary>
+	private static readonly LoadoutSync _sync = new LoadoutSync();
+
+	/// <summary>Client: the loadout text of the host's latest reply (what to fall back to when it refuses a change).</summary>
+	private static string _hostText = "";
 
 	private static bool _subscribed;
 
@@ -41,6 +42,12 @@ public static class StartingLoadout
 
 	/// <summary>Raised on the main thread whenever the loadout shown to this player may have changed.</summary>
 	public static event Action Changed;
+
+	/// <summary>
+	/// Client: the host refused one of this player's changes (argument: the op). A host with an older version of the
+	/// mod does that for blueprint mode and the original-furniture switch; the shown loadout goes back to the host's.
+	/// </summary>
+	public static event Action<string> Refused;
 
 	/// <summary>New runs this host supplied (self-test).</summary>
 	public static int ProvidedRuns { get; private set; }
@@ -168,7 +175,7 @@ public static class StartingLoadout
 		}
 		if (op != PickerRequest.OpLoadoutGet)
 		{
-			_outstanding[request.RequestId] = Time.unscaledTime;
+			_sync.Sent(request.RequestId, op, Time.unscaledTime);
 		}
 		return true;
 	}
@@ -243,36 +250,51 @@ public static class StartingLoadout
 
 	private static void OnResult(PickerResult result)
 	{
-		if (!result.HasLoadout || !PickerNet.IsClient)
+		if (PickerNet.IsClient)
 		{
-			return;
+			HandleReply(result);
 		}
-		_outstanding.Remove(result.RequestId);
-		if (_outstanding.Count > 0)
+	}
+
+	/// <summary>Client: one reply of the host (a loadout broadcast, or the answer to a request).</summary>
+	internal static void HandleReply(PickerResult result)
+	{
+		switch (_sync.OnReply(result.RequestId, result.HasLoadout, Time.unscaledTime, out var rejectedOp))
 		{
-			List<string> stale = new List<string>();
-			foreach (KeyValuePair<string, float> pair in _outstanding)
+		case LoadoutSync.Reply.Rejected:
+		{
+			Debug.LogWarning("[Dory's Appliance Picker] The host refused starting-loadout request " + rejectedOp + ": " + result.Message);
+			// Back to what the host last said, and ask for its current state (every version answers lo_get).
+			if (_sync.Outstanding == 0)
 			{
-				if (Time.unscaledTime - pair.Value > OutstandingTimeout)
+				LoadoutList state = LoadoutList.Parse(_hostText);
+				if (!state.SameAs(_shared))
 				{
-					stale.Add(pair.Key);
+					_shared = state;
+					Changed?.Invoke();
 				}
 			}
-			foreach (string key in stale)
+			if (PickerChannelView.IsAvailable)
 			{
-				_outstanding.Remove(key);
+				Send(PickerRequest.OpLoadoutGet, 0, 0);
 			}
+			Refused?.Invoke(rejectedOp);
+			break;
 		}
-		// While own changes are still on their way, an older state would undo them on screen for a moment.
-		if (_outstanding.Count > 0)
+		case LoadoutSync.Reply.Hold:
+			_hostText = result.Loadout ?? "";
+			break;
+		case LoadoutSync.Reply.Adopt:
 		{
-			return;
+			_hostText = result.Loadout ?? "";
+			LoadoutList state2 = LoadoutList.Parse(_hostText);
+			if (!state2.SameAs(_shared))
+			{
+				_shared = state2;
+				Changed?.Invoke();
+			}
+			break;
 		}
-		LoadoutList state = LoadoutList.Parse(result.Loadout);
-		if (!state.SameAs(_shared))
-		{
-			_shared = state;
-			Changed?.Invoke();
 		}
 	}
 
@@ -310,6 +332,32 @@ public static class StartingLoadout
 	// ---------------------------------------------------------------- self-test hooks
 
 	internal static string SavedText => PlayerPrefs.GetString(PrefsKey, "");
+
+	/// <summary>The client-side copy (self-test of the refused-request path).</summary>
+	internal static LoadoutList SharedForTest => _shared;
+
+	/// <summary>
+	/// Self-test: what a client does when it changes the loadout (optimistic copy + outstanding request), without
+	/// sending anything. Starts from the host text given. Returns the request id the "host" answers.
+	/// </summary>
+	internal static string TestClientChange(string hostText, string op, int id, int count)
+	{
+		_sync.Clear();
+		_hostText = hostText ?? "";
+		_shared = LoadoutList.Parse(_hostText);
+		ApplyTo(_shared, op, id, count);
+		string requestId = "selftest-" + op;
+		_sync.Sent(requestId, op, Time.unscaledTime);
+		return requestId;
+	}
+
+	/// <summary>Self-test: forgets the client-side copy again.</summary>
+	internal static void TestClientReset()
+	{
+		_sync.Clear();
+		_hostText = "";
+		_shared = new LoadoutList();
+	}
 
 	/// <summary>Forgets the in-memory copy so the next read comes from PlayerPrefs.</summary>
 	internal static void ReloadFromPrefs()

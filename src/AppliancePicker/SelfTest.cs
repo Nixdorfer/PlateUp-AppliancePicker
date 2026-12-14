@@ -861,8 +861,13 @@ public partial class SelfTest : MonoBehaviour
 		_savedLoadout = StartingLoadout.SavedText;
 		_providedBefore = StartingLoadout.ProvidedRuns;
 		Info("starting loadout before the test: \"" + _savedLoadout + "\"");
+		// The original-furniture switch is a setting that Clear keeps. Switch it off first (as a player may have left
+		// it), so the checks below never depend on the tester's saved state, then back to the default (on).
+		StartingLoadout.SetOriginalFurniture(on: false);
 		StartingLoadout.Clear();
-		Check("loadout: clear", StartingLoadout.Current.Total == 0 && StartingLoadout.SavedText == "");
+		Check("loadout: clear keeps the original-furniture switch (a setting, not an entry)", StartingLoadout.Current.Total == 0 && !StartingLoadout.OriginalFurniture && StartingLoadout.SavedText == "orig:0", StartingLoadout.SavedText);
+		StartingLoadout.SetOriginalFurniture(on: true);
+		Check("loadout: clear", StartingLoadout.Current.Total == 0 && StartingLoadout.SavedText == "", StartingLoadout.SavedText);
 		StartingLoadout.Add(hob.Id, 1);
 		StartingLoadout.Add(hob.Id, 1);
 		StartingLoadout.Add(belt.Id, 1);
@@ -1441,6 +1446,7 @@ public partial class SelfTest : MonoBehaviour
 			Type type = Type.GetType("Kitchen.BeginRestaurant, Kitchen.FranchiseMode");
 			object instance = type?.GetProperty("Instance", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public)?.GetValue(null);
 			_historyAtStart = SpawnToast.History.Count;
+			AddHqStorageItems();
 			routine = instance?.GetType().GetMethod("InitialiseRandomRestaurant")?.Invoke(instance, null) as IEnumerator;
 			Info("start run: scene=" + GameInfo.CurrentScene + " BeginRestaurant=" + (instance != null) + " routine=" + (routine != null) + " localPlayer=" + PlayerUpdatePatch.HasLocalPlayer);
 		});
@@ -1947,18 +1953,22 @@ public partial class SelfTest : MonoBehaviour
 		{
 			yield return CaptureCanvas(toastCanvas, "toast");
 		}
-		while (Time.unscaledTime < spawnedAt + 2.75f)
+		// Toast time does not count stalls (SpawnToast moves Born on by every frame over MaxFrame, e.g. the offscreen
+		// captures above), so wait by the toast's own clock, not by the wall clock since the spawn.
+		List<SpawnToast.Toast> batchToasts = SpawnToast.Active.ToList();
+		float cap = Time.unscaledTime + 30f;
+		while (newest != null && newest.Root != null && Time.unscaledTime < newest.Born + ToastTiming.Lifetime - ToastTiming.Fade * 0.6f && Time.unscaledTime < cap)
 		{
 			yield return null;
 		}
 		float alpha = (newest != null && newest.Root != null) ? newest.Group.alpha : -1f;
-		Check("toast: fading out near the end", alpha > 0f && alpha < 1f, alpha.ToString("0.00"));
-		while (Time.unscaledTime < spawnedAt + ToastTiming.Lifetime + 0.3f)
+		Check("toast: fading out near the end", alpha > 0f && alpha < 1f, alpha.ToString("0.00") + ((newest == null) ? "" : (" at toast age " + (Time.unscaledTime - newest.Born).ToString("0.00") + " s, " + (Time.unscaledTime - spawnedAt).ToString("0.00") + " s after the spawn")));
+		while (batchToasts.Any((SpawnToast.Toast t) => t.Root != null && Time.unscaledTime < t.Born + ToastTiming.Lifetime + 0.3f) && Time.unscaledTime < cap)
 		{
 			yield return null;
 		}
-		int left = SpawnToast.Active.Count((SpawnToast.Toast t) => t.Born <= spawnedAt + 0.05f);
-		Check("toast: gone after 3 s", left == 0 && (newest == null || newest.Root == null), left + " left");
+		int left = batchToasts.Count((SpawnToast.Toast t) => t.Root != null);
+		Check("toast: gone after 3 s", left == 0 && (newest == null || newest.Root == null), left + " left, " + (Time.unscaledTime - spawnedAt).ToString("0.00") + " s after the spawn");
 		if (InRestaurant(out em))
 		{
 			// Third-party AutoOpenEnvelopes opens letters at night: the letter is replaced by its blueprint on the same tile.

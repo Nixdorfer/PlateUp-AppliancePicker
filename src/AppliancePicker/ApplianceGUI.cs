@@ -246,12 +246,14 @@ public partial class ApplianceGUI : MonoBehaviour
 		}
 		SpawnService.RequestFinished += OnRequestFinished;
 		StartingLoadout.Changed += OnLoadoutChanged;
+		StartingLoadout.Refused += OnLoadoutRefused;
 	}
 
 	private void OnDestroy()
 	{
 		SpawnService.RequestFinished -= OnRequestFinished;
 		StartingLoadout.Changed -= OnLoadoutChanged;
+		StartingLoadout.Refused -= OnLoadoutRefused;
 		if (_instance == this)
 		{
 			_instance = null;
@@ -1010,6 +1012,9 @@ public partial class ApplianceGUI : MonoBehaviour
 		RefreshPrice();
 		ShowStatus(NativeMenu.SpawnAtOriginalPrice ? L10n.T("Now spawning at original price") : L10n.T("Now spawning for free"));
 	}
+
+	/// <summary>The last status message (self-test).</summary>
+	internal string StatusMessage => _statusMessage;
 
 	private void ShowStatus(string message)
 	{
