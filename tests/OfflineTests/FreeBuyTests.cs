@@ -57,16 +57,29 @@ public static class FreeBuyTests
 		o.Entered();
 		Check("loaded: a session already started (the roll was skipped) -> no second one", !o.Step(night: true, daytime: false, dayKnown: true, 3, freePurchase: true, hasSession: true, nightDone: false) && !o.Pending);
 		o.Entered();
-		Check("loaded: a night whose letters are in the save stays done", !o.Step(night: true, daytime: false, dayKnown: true, 3, freePurchase: true, hasSession: false, nightDone: true) && !o.Pending);
+		Check("loaded: a night that stays done (left practice mode) opens nothing", !o.Step(night: true, daytime: false, dayKnown: true, 3, freePurchase: true, hasSession: false, nightDone: true) && !o.Pending);
 		o.Entered();
 		o.Cancel();
 		Check("loaded: cancel (left the restaurant)", !o.Pending && !o.Step(night: true, daytime: false, dayKnown: true, 3, freePurchase: true, hasSession: false, nightDone: false));
 		// The reload path end to end: the night shopped after its save is forgotten, then opens again.
 		CompletedNights nights = new CompletedNights();
 		nights.Add("seed:3", lettersInSave: false);
-		nights.ForgetUnsaved();
+		nights.ForgetOnLoad(leftPractice: false);
 		o.Entered();
 		Check("loaded: a night shopped after its save opens again after the reload", o.Step(night: true, daytime: false, dayKnown: true, 3, freePurchase: true, hasSession: false, nightDone: nights.Contains("seed:3")));
+		// Review r13: "restart day" after a lost day. StartNewDay's full save at the day start marks night 3 saved;
+		// the restart loads that save (night 3) and the shop must open anyway (user decision: duplicates are fine).
+		nights.Add("seed:3", lettersInSave: false);
+		nights.MarkSaved();
+		nights.ForgetOnLoad(leftPractice: false);
+		o.Entered();
+		Check("loaded: restart day after the day-start save -> the night opens again", o.Step(night: true, daytime: false, dayKnown: true, 3, freePurchase: true, hasSession: false, nightDone: nights.Contains("seed:3")));
+		// Leaving practice mode reloads the practice popup's save of the same night: a night shopped before it stays done.
+		nights.Add("seed:3", lettersInSave: false);
+		nights.MarkSaved();
+		nights.ForgetOnLoad(leftPractice: true);
+		o.Entered();
+		Check("loaded: leaving practice mode after the shop -> the night stays done", !o.Step(night: true, daytime: false, dayKnown: true, 3, freePurchase: true, hasSession: false, nightDone: nights.Contains("seed:3")));
 	}
 
 	/// <summary>Skip: the button on an empty shared cart; everyone ready on an empty cart closes the shop without letters.</summary>
@@ -154,6 +167,11 @@ public static class FreeBuyTests
 		Check("nights: the reloaded night shopped again is done again", nights.Contains("seed:3"));
 		Check("nights: a full save (practice mode, quit to the HQ) holds the letters of every finished night", nights.MarkSaved() == 1 && nights.MarkSaved() == 0);
 		Check("nights: after that save a reload keeps them done", nights.ForgetUnsaved() == 0 && nights.Contains("seed:3") && nights.Contains("seed:4"));
+		Check("nights: leaving practice mode keeps saved nights done", nights.ForgetOnLoad(leftPractice: true) == 0 && nights.Count == 2);
+		nights.Add("seed:5", lettersInSave: false);
+		Check("nights: leaving practice mode forgets a night finished after the practice save", nights.ForgetOnLoad(leftPractice: true) == 1 && !nights.Contains("seed:5") && nights.Count == 2);
+		Check("nights: any other load (continue, restart day, new run) forgets every night, saved or not", nights.ForgetOnLoad(leftPractice: false) == 2 && nights.Count == 0 && nights.ForgetOnLoad(leftPractice: false) == 0);
+		nights.Add("seed:3", lettersInSave: true);
 		nights.Clear();
 		Check("nights: clear", nights.Count == 0);
 	}

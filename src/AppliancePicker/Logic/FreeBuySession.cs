@@ -540,7 +540,7 @@ public sealed class LoadedNightOpener
 	/// <param name="day">SDay.Day (0 = the run's first night: the vanilla start, no shop).</param>
 	/// <param name="freePurchase">The host's option is free purchase.</param>
 	/// <param name="hasSession">A session exists already (e.g. the night's roll was skipped this frame).</param>
-	/// <param name="nightDone">This night was shopped and its letters are in the loaded save.</param>
+	/// <param name="nightDone">This night was shopped and stays done (only after leaving practice mode, see <see cref="CompletedNights" />).</param>
 	public bool Step(bool night, bool daytime, bool dayKnown, int day, bool freePurchase, bool hasSession, bool nightDone)
 	{
 		if (!Pending)
@@ -589,11 +589,14 @@ public static class FreeBuyLabels
 }
 
 /// <summary>
-/// The nights (restaurant seed : day) whose shop session finished, so the shop is not offered twice on one night.
-/// The game saves a restaurant once per night, on the night's first unpaused frame (FullSaveAtNight), so letters
-/// spawned after that save are in no save file: when the restaurant is loaded again, that night has no letters and
-/// may be shopped again (<see cref="ForgetUnsaved" />). A session finished before the night's save keeps the night
-/// done, because the coming save holds its letters. Pure (verified offline).
+/// The nights (restaurant seed : day) whose shop session finished, so the shop is not offered twice on one night
+/// while the game goes on. The game makes full saves of the restaurant on the night's first unpaused frame
+/// (FullSaveAtNight, before anyone shopped), at every day start (StartNewDay, the save "restart day" loads), when the
+/// practice-mode popup opens (StartPracticePopup) and on "quit to HQ" (PlayerManager). Per the user's decision a
+/// loaded night opens the shop by itself even if it was shopped before (duplicate blueprints are fine, the players
+/// choose and pay for them), so a load forgets every finished night (<see cref="ForgetOnLoad" />). The one exception
+/// is leaving practice mode: it reloads the save made when the practice popup opened, i.e. the same night a moment
+/// ago, so a night finished before that save (<see cref="MarkSaved" />) stays done. Pure (verified offline).
 /// </summary>
 public sealed class CompletedNights
 {
@@ -627,6 +630,23 @@ public sealed class CompletedNights
 			_nights.Remove(key);
 		}
 		return unsaved.Count;
+	}
+
+	/// <summary>
+	/// A restaurant was entered or reloaded in place. <paramref name="leftPractice" />: the load is leaving practice
+	/// mode (the night continues from the practice popup's save): only nights whose letters are in no save are forgotten.
+	/// Any other load (continue a run, "restart day", a new run) forgets every finished night, so the loaded night opens
+	/// its shop. Returns how many nights were forgotten.
+	/// </summary>
+	public int ForgetOnLoad(bool leftPractice)
+	{
+		if (leftPractice)
+		{
+			return ForgetUnsaved();
+		}
+		int n = _nights.Count;
+		_nights.Clear();
+		return n;
 	}
 
 	/// <summary>A full save of the restaurant: every night finished so far has its letters in it. Returns how many changed.</summary>
