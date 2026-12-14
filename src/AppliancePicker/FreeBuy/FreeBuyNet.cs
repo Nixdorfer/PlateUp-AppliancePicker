@@ -55,6 +55,9 @@ public static class FreeBuyNet
 	/// <summary>Self-test: the last restaurant entry was leaving practice mode.</summary>
 	internal static bool LastEntryLeftPractice { get; private set; }
 
+	/// <summary>Self-test: how the last restaurant entry was seen ("entered" = frames outside the kitchen in between, "reloaded in place", ...).</summary>
+	internal static string LastEntryReason { get; private set; } = "";
+
 	/// <summary>Self-test: times a restaurant was entered / loaded, nights it made shoppable again, the night save state at the last finish.</summary>
 	internal static int RestaurantEntries { get; private set; }
 
@@ -448,6 +451,7 @@ public static class FreeBuyNet
 	{
 		_practiceSinceEntry = false;
 		LastEntryLeftPractice = leftPractice;
+		LastEntryReason = why;
 		RestaurantEntries++;
 		Debug.Log("[Dory's Appliance Picker] Night shop: restaurant " + why);
 		if (Session != null)
